@@ -221,3 +221,9 @@ language sql stable security definer set search_path = public as $$
    group by region, district order by region, count(*) desc;
 $$;
 grant execute on function public.stage_counts(), public.district_list() to authenticated;
+
+-- 알림 발송 서버(비밀 키)용 권한
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
+grant execute on all functions in schema public to service_role;
