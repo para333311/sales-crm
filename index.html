@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3864">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="영업노트">
+<meta name="robots" content="noindex, nofollow">
+<title>영업노트</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top"><div class="top-title" id="title">영업노트</div><div id="top-right"></div></header>
+<main id="view"><div class="empty">불러오는 중…</div></main>
+<nav id="tabs" hidden>
+  <a href="#/today" data-tab="today"><span class="ico">◉</span>오늘</a>
+  <a href="#/list" data-tab="list"><span class="ico">▤</span>기업</a>
+  <a href="#/plan" data-tab="plan"><span class="ico">◷</span>일정</a>
+  <a href="#/deals" data-tab="deals"><span class="ico">★</span>성과</a>
+  <a href="#/settings" data-tab="settings"><span class="ico">⚙</span>설정</a>
+</nav>
+<div id="sheet"></div>
+<div id="toast"></div>
+<script src="vendor/supabase.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

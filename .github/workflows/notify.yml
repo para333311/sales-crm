@@ -1,0 +1,34 @@
+name: 알림 발송
+on:
+  schedule:
+    - cron: '0 9 * * *'    # 매일 18:00 (한국시간) — 내일 연락할 곳
+    - cron: '30 23 * * *'  # 매일 08:30 (한국시간) — 오늘 연락할 곳·만기
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'test(테스트) / evening(내일 일정) / morning(오늘 일정)'
+        default: test
+permissions:
+  contents: read
+  actions: write
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - run: node scripts/notify.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MODE: ${{ github.event.inputs.mode }}
+      # 공개 저장소는 60일간 변경이 없으면 예약 실행이 멈추므로 매번 다시 켜 둡니다.
+      - name: keep schedule alive
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/notify.yml/enable" || true
+        env:
+          GH_TOKEN: ${{ github.token }}

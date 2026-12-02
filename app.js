@@ -1,0 +1,762 @@
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+// ───────── 상수 ─────────
+const STAGES = ['미접촉', '접촉중', '관심', '세미나초대', '세미나참석', '계좌개설', '상품가입', '관리중', '보류', '거절'];
+const KINDS = ['전화', '방문', '미팅', 'DM', '문자', '이메일', '세미나'];
+const OUTCOMES = ['통화완료', '부재중', '담당자 통화', '재연락 요청', '미팅 약속', '세미나 참석 확정', '자료 요청', '관심없음/거절'];
+const DEAL_KINDS = ['계좌개설', '상품가입', '추가입금', '기타'];
+const PRODUCTS = ['주식', '채권', 'MMF', '펀드', 'RP', '발행어음', 'ELS/DLS', '신탁', '랩어카운트', 'CMA', '기타'];
+const NEXT = [['내일', 1], ['모레', 2], ['3일 뒤', 3], ['1주 뒤', 7], ['다음주 월', 'w1'], ['다음주 화', 'w2'], ['다음주 수', 'w3'],
+  ['다음주 목', 'w4'], ['다음주 금', 'w5'], ['2주 뒤', 14], ['1개월 뒤', 'm1']];
+const LIST_COLS = 'id,name,ceo,grade,stage,region,district,industry,cash,retained,next_at,last_contact_at,assignee,account_status,starred';
+const PAGE = 50;
+
+const S = {
+  session: null, me: null, members: [], mm: {},
+  list: { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', rows: [], count: 0 },
+  todayMine: false, planMine: false, planFrom: 0, dealKind: '', districts: [],
+};
+
+// ───────── 도우미 ─────────
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const DOW = '일월화수목금토';
+const sod = (d = new Date()) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const dateOnly = (v) => (typeof v === 'string' && v.length === 10 ? new Date(v + 'T00:00:00') : new Date(v));
+const fmtDT = (v) => { if (!v) return ''; const d = new Date(v); return `${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]}) ${hm(d)}`; };
+const fmtD = (v) => { if (!v) return ''; const d = dateOnly(v); return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}(${DOW[d.getDay()]})`; };
+const dayDiff = (v) => Math.round((sod(dateOnly(v)) - sod()) / 864e5);
+const rel = (v) => { const n = dayDiff(v); return n === 0 ? '오늘' : n === 1 ? '내일' : n === 2 ? '모레' : n === -1 ? '어제' : n < 0 ? `${-n}일 지남` : `${n}일 뒤`; };
+const dueCls = (v) => { const n = dayDiff(v); return n < 0 ? 'due-over' : n === 0 ? 'due-today' : ''; };
+const eok = (v) => (v == null || v === '' ? '-' : `${(+v).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}억`);
+const man = (v) => {
+  if (v == null || v === '') return '';
+  const n = Math.round(+v), e = Math.floor(n / 10000), r = n % 10000;
+  return e ? `${e.toLocaleString()}억${r ? ' ' + r.toLocaleString() + '만' : ''}원` : `${r.toLocaleString()}만원`;
+};
+const stageBadge = (s) => `<span class="badge s${Math.max(0, STAGES.indexOf(s))}">${esc(s)}</span>`;
+const gradeBadge = (g) => (g ? `<span class="badge g-${esc(g)}">${esc(g)}</span>` : '');
+const acctBadge = (a) => (a && a.startsWith('계좌없음') ? `<span class="badge acct">${esc(a)}</span>` : '');
+const memberName = (id) => S.mm[id]?.name || '';
+const memberBadge = (id) => (id && S.mm[id] ? `<span class="badge mb${S.mm[id].idx}">${esc(S.mm[id].name)}</span>` : '');
+const other = () => S.members.find((m) => m.user_id !== S.me?.user_id);
+const telHref = (p) => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
+const firstPhone = (p) => String(p || '').split(/[~,/]| 또는 /)[0].trim();
+
+function toast(msg, ms = 2200) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+}
+function must(res) {
+  if (res.error) { toast('오류: ' + res.error.message, 4000); console.error(res.error); throw res.error; }
+  return res.data;
+}
+function setTitle(t, right = '') { $('#title').textContent = t; $('#top-right').innerHTML = right; }
+const view = () => $('#view');
+
+// ───────── 시트(입력창) ─────────
+function openSheet(html, onMount) {
+  const el = $('#sheet');
+  el.innerHTML = `<div class="sheet-bg" data-close></div><div class="sheet-panel">${html}</div>`;
+  el.classList.add('open'); document.body.classList.add('noscroll');
+  onMount?.(el.querySelector('.sheet-panel'));
+}
+function closeSheet() { $('#sheet').classList.remove('open'); $('#sheet').innerHTML = ''; document.body.classList.remove('noscroll'); }
+const chips = (name, list, val, multi = false) =>
+  `<div class="chips" data-chips="${name}"${multi ? ' data-multi' : ''}>${list.map((v) => {
+    const [label, code] = Array.isArray(v) ? v : [v, v];
+    const on = multi ? (val || []).includes(code) : val === code;
+    return `<button type="button" class="chip${on ? ' on' : ''}" data-v="${esc(code)}">${esc(label)}</button>`;
+  }).join('')}</div>`;
+const chipVal = (root, name) => {
+  const g = $(`[data-chips="${name}"]`, root); const on = $$('.chip.on', g).map((c) => c.dataset.v);
+  return g.hasAttribute('data-multi') ? on : on[0] || '';
+};
+const memberOpts = (sel, allowNone = true) =>
+  (allowNone ? `<option value="">미지정</option>` : '') +
+  S.members.map((m) => `<option value="${m.user_id}"${m.user_id === sel ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close]')) { closeSheet(); return; }
+  const chip = e.target.closest('.chip');
+  if (chip && chip.parentElement.matches('[data-chips]')) {
+    const g = chip.parentElement;
+    if (g.hasAttribute('data-multi')) chip.classList.toggle('on');
+    else { const was = chip.classList.contains('on'); $$('.chip', g).forEach((c) => c.classList.remove('on')); if (!was || !g.hasAttribute('data-toggle')) chip.classList.add('on'); }
+    g.dispatchEvent(new CustomEvent('pick', { detail: chip.dataset.v, bubbles: true }));
+  }
+  const call = e.target.closest('[data-call]');
+  if (call) sessionStorage.setItem('pendingCall', JSON.stringify({ id: +call.dataset.call, t: Date.now() }));
+});
+
+// 전화 걸고 앱으로 돌아오면 통화 기록 창을 자동으로 띄움
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  const p = JSON.parse(sessionStorage.getItem('pendingCall') || 'null');
+  if (!p) return;
+  sessionStorage.removeItem('pendingCall');
+  const age = Date.now() - p.t;
+  if (age > 4000 && age < 3 * 3600e3 && S.me) openActivity(p.id, { occurred_at: new Date(p.t), kind: '전화' });
+});
+
+// ───────── 라우터 ─────────
+async function route() {
+  if (!S.session) return renderLogin();
+  if (!S.me) return;
+  closeSheet();
+  const h = location.hash || '#/today';
+  const [, name, id] = h.split('/');
+  $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'c' ? 'list' : name)));
+  window.scrollTo(0, 0);
+  S.rid = (S.rid || 0) + 1;
+  try {
+    if (name === 'list') await renderList();
+    else if (name === 'c') await renderCompany(+id);
+    else if (name === 'plan') await renderPlan();
+    else if (name === 'deals') await renderDeals();
+    else if (name === 'settings') await renderSettings();
+    else await renderToday();
+  } catch (err) { console.error(err); view().innerHTML = `<div class="empty">불러오지 못했습니다. 네트워크를 확인해 주세요.<br><small>${esc(err.message || err)}</small></div>`; }
+}
+window.addEventListener('hashchange', route);
+const rerender = () => route();
+
+// ───────── 로그인 ─────────
+function renderLogin(mode = 'login') {
+  $('#tabs').hidden = true; setTitle('영업노트');
+  view().innerHTML = `<div class="login card">
+    <h1>영업노트</h1><div class="muted">나와 영업 파트너 두 사람만 쓰는 영업 관리 앱</div>
+    <div class="tabs2"><button data-m="login" class="${mode === 'login' ? 'on' : ''}">로그인</button><button data-m="signup" class="${mode === 'signup' ? 'on' : ''}">처음 가입</button></div>
+    <form id="authf">
+      ${mode === 'signup' ? '<label>이름</label><input name="name" required placeholder="예: 장세은">' : ''}
+      <label>이메일</label><input name="email" type="email" required autocomplete="username">
+      <label>비밀번호 (6자 이상)</label><input name="pw" type="password" required minlength="6" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">
+      <div class="btns"><button class="btn block">${mode === 'signup' ? '가입하고 시작' : '로그인'}</button></div>
+      ${mode === 'signup' ? '<p class="muted">먼저 가입한 2명(본인·파트너)만 데이터를 볼 수 있습니다.</p>' : ''}
+    </form></div>`;
+  $$('.tabs2 button').forEach((b) => (b.onclick = () => renderLogin(b.dataset.m)));
+  $('#authf').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target), email = f.get('email').trim(), password = f.get('pw');
+    const btn = $('button.btn', e.target); btn.disabled = true;
+    try {
+      if (mode === 'signup') {
+        const r = await sb.auth.signUp({ email, password, options: { data: { name: f.get('name').trim() } } });
+        if (r.error) throw r.error;
+        if (!r.data.session) {
+          const r2 = await sb.auth.signInWithPassword({ email, password });
+          if (r2.error) { toast('가입됐습니다. 메일함의 인증 링크를 누른 뒤 로그인해 주세요.', 6000); renderLogin('login'); return; }
+        }
+      } else {
+        const r = await sb.auth.signInWithPassword({ email, password });
+        if (r.error) throw r.error;
+      }
+    } catch (err) {
+      toast(/Invalid login/i.test(err.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : '오류: ' + err.message, 4000);
+      btn.disabled = false;
+    }
+  };
+}
+
+async function boot(session) {
+  S.session = session;
+  if (!session) { S.me = null; return renderLogin(); }
+  const members = must(await sb.from('members').select('*').order('created_at'));
+  S.members = members.map((m, i) => ({ ...m, idx: i }));
+  S.mm = Object.fromEntries(S.members.map((m) => [m.user_id, m]));
+  S.me = S.mm[session.user.id] || null;
+  if (!S.me) {
+    $('#tabs').hidden = true; setTitle('영업노트', '<button id="lo">로그아웃</button>');
+    $('#lo').onclick = () => sb.auth.signOut();
+    view().innerHTML = '<div class="card empty">이 계정은 팀원이 아닙니다.<br>팀원 2명이 이미 가입되어 있어 데이터에 접근할 수 없습니다.</div>';
+    return;
+  }
+  $('#tabs').hidden = false;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  route();
+}
+let _uid;
+sb.auth.onAuthStateChange((ev, session) => {
+  const uid = session?.user?.id;
+  if (ev === 'TOKEN_REFRESHED') { S.session = session; return; }
+  if (uid === _uid && S.me && ev !== 'SIGNED_OUT') return;
+  _uid = uid;
+  setTimeout(() => boot(session), 0);
+});
+
+// ───────── 오늘 ─────────
+async function renderToday() {
+  const my = S.rid;
+  const now = new Date(), endTomorrow = addDays(sod(), 2);
+  setTitle(`${now.getMonth() + 1}월 ${now.getDate()}일 ${DOW[now.getDay()]}요일`,
+    `<button id="mine">${S.todayMine ? '내 일정' : '전체 일정'} ▾</button>`);
+  $('#mine').onclick = () => { S.todayMine = !S.todayMine; rerender(); };
+  const monday = addDays(sod(), -((now.getDay() + 6) % 7));
+  let fq = sb.from('followups').select('id,due_at,note,owner,company_id,companies(id,name,phone,direct_phone,grade,stage)')
+    .eq('done', false).lt('due_at', endTomorrow.toISOString()).order('due_at');
+  if (S.todayMine) fq = fq.eq('owner', S.me.user_id);
+  let sq = sb.from('companies').select('id,name,grade,district,region,cash,industry')
+    .eq('stage', '미접촉').like('account_status', '계좌없음%').order('grade').order('cash', { ascending: false, nullsFirst: false }).limit(5);
+  sq = sq.or(`assignee.is.null,assignee.eq.${S.me.user_id}`);
+  const [fu, sc, wk, recent, dm] = await Promise.all([
+    fq, sb.rpc('stage_counts'),
+    sb.from('activities').select('user_id,kind').gte('occurred_at', monday.toISOString()),
+    sb.from('activities').select('id,kind,outcome,summary,occurred_at,user_id,company_id,companies(name)').order('occurred_at', { ascending: false }).limit(8),
+    sb.from('deals').select('kind').gte('closed_on', ymd(new Date(now.getFullYear(), now.getMonth(), 1))),
+  ]).then((rs) => rs.map(must));
+  const sugg = must(await sq);
+
+  const over = fu.filter((f) => dayDiff(f.due_at) < 0), today = fu.filter((f) => dayDiff(f.due_at) === 0), tmr = fu.filter((f) => dayDiff(f.due_at) === 1);
+  const fuItem = (f) => {
+    const c = f.companies || {}, p = firstPhone(c.direct_phone || c.phone);
+    return `<div class="item"><div class="grow"><a href="#/c/${c.id}" class="t">${esc(c.name)}</a> ${gradeBadge(c.grade)} ${memberBadge(f.owner)}
+      <div class="d"><span class="${dueCls(f.due_at)}">${rel(f.due_at)} ${hm(new Date(f.due_at))}</span>${f.note ? ' · ' + esc(f.note) : ''}</div></div>
+      <div class="row">${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}
+      <button class="btn sm sec" data-log="${c.id}">기록</button></div></div>`;
+  };
+  const sec = (title, arr, emptyMsg) => `<div class="card"><h3>${title}<span class="cnt">${arr.length}건</span></h3>${arr.length ? arr.map(fuItem).join('') : `<div class="muted">${emptyMsg}</div>`}</div>`;
+  const total = sc.reduce((a, r) => a + +r.n, 0) || 1, scm = Object.fromEntries(sc.map((r) => [r.stage, +r.n]));
+  const myCalls = wk.filter((a) => a.user_id === S.me.user_id).length, ptCalls = wk.length - myCalls;
+  const opened = dm.filter((d) => d.kind === '계좌개설').length, sold = dm.filter((d) => d.kind === '상품가입').length;
+  const pt = other();
+
+  if (my !== S.rid) return;
+  view().innerHTML =
+    (over.length ? sec('<span class="due-over">기한 지남</span>', over, '') : '') +
+    sec('오늘 연락', today, '오늘 예약된 연락이 없습니다.') +
+    sec('내일 연락', tmr, '내일 예약된 연락이 없습니다.') +
+    `<div class="card"><h3>이번 주·이번 달</h3><div class="stats">
+      <div class="stat"><b>${myCalls}</b><span>내 활동(주)</span></div>
+      <div class="stat"><b>${pt ? ptCalls : '-'}</b><span>${pt ? esc(pt.name) : '파트너'} 활동(주)</span></div>
+      <div class="stat"><b>${opened}/${sold}</b><span>계좌·상품(월)</span></div></div></div>` +
+    (sugg.length ? `<div class="card"><h3>연락해볼 곳<span class="cnt">미접촉·계좌없음</span></h3>${sugg.map((c) =>
+      `<a class="list-row" href="#/c/${c.id}"><div class="t">${esc(c.name)} ${gradeBadge(c.grade)}</div><div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '')} · 현금성 ${eok(c.cash)}</div></a>`).join('')}</div>` : '') +
+    `<div class="card"><h3>영업 단계 현황<span class="cnt">총 ${(total === 1 && !sc.length ? 0 : total).toLocaleString()}개사</span></h3><div class="bars">${STAGES.map((s) =>
+      `<a class="bar" href="#/list" data-stage="${s}" style="color:inherit"><span>${s}</span><span class="track"><span class="fill" style="display:block;width:${Math.max((scm[s] || 0) / total * 100, scm[s] ? 1.5 : 0)}%"></span></span><span class="muted" style="text-align:right">${(scm[s] || 0).toLocaleString()}</span></a>`).join('')}</div></div>` +
+    `<div class="card"><h3>최근 활동</h3>${recent.length ? recent.map((a) =>
+      `<a class="list-row" href="#/c/${a.company_id}"><div class="t">${esc(a.companies?.name)} <span class="badge">${esc(a.kind)}</span> ${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ''} ${memberBadge(a.user_id)}</div>
+      <div class="d ellip">${fmtDT(a.occurred_at)} · ${esc(a.summary || '')}</div></a>`).join('') : '<div class="muted">아직 기록이 없습니다. 기업 탭에서 회사를 골라 첫 통화를 기록해 보세요.</div>'}</div>`;
+  $$('[data-log]').forEach((b) => (b.onclick = () => openActivity(+b.dataset.log)));
+  $$('[data-stage]').forEach((a) => (a.onclick = () => { Object.assign(S.list, { stage: a.dataset.stage, rows: [] }); }));
+}
+
+// ───────── 기업 목록 ─────────
+function applyFilters(q) {
+  const L = S.list;
+  if (L.q) {
+    const t = L.q.replace(/["\\,()]/g, ' ').trim();
+    if (t) q = q.or(['name', 'ceo', 'biz_no', 'phone', 'industry'].map((c) => `${c}.ilike."*${t}*"`).join(','));
+  }
+  if (L.stage) q = q.eq('stage', L.stage);
+  if (L.region) q = q.eq('region', L.region);
+  if (L.district) q = q.eq('district', L.district);
+  if (L.grade) q = q.eq('grade', L.grade);
+  if (L.acct === 'none') q = q.like('account_status', '계좌없음%');
+  if (L.acct === 'check') q = q.eq('account_status', '대조필요');
+  if (L.owner === 'me') q = q.eq('assignee', S.me.user_id);
+  if (L.owner === 'pt') q = q.eq('assignee', other()?.user_id || '00000000-0000-0000-0000-000000000000');
+  if (L.owner === 'none') q = q.is('assignee', null);
+  if (L.owner === 'star') q = q.eq('starred', true);
+  return q;
+}
+async function fetchList(append = false) {
+  const L = S.list, from = append ? L.rows.length : 0;
+  let q = applyFilters(sb.from('companies').select(LIST_COLS, { count: 'exact' }));
+  const sorts = { cash: ['cash', false], retained: ['retained', false], next: ['next_at', true], last: ['last_contact_at', false], name: ['name', true] };
+  const [col, asc] = sorts[L.sort] || sorts.cash;
+  q = q.order(col, { ascending: asc, nullsFirst: false }).order('id').range(from, from + PAGE - 1);
+  const { data, count, error } = await q;
+  if (error) { toast('오류: ' + error.message); return; }
+  L.rows = append ? L.rows.concat(data) : data; L.count = count ?? L.rows.length;
+}
+function listRow(c) {
+  return `<a class="list-row" href="#/c/${c.id}"><div class="row"><div class="grow t ellip">${c.starred ? '★ ' : ''}${esc(c.name)}</div>${gradeBadge(c.grade)} ${stageBadge(c.stage)}</div>
+    <div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '-')} · 현금성 ${eok(c.cash)}${c.retained != null ? ' · 잉여금 ' + eok(c.retained) : ''}</div>
+    <div class="d row wrap" style="gap:6px">${acctBadge(c.account_status)} ${memberBadge(c.assignee)}
+      ${c.next_at ? `<span class="${dueCls(c.next_at)}">다음 연락 ${rel(c.next_at)} ${hm(new Date(c.next_at))}</span>` : ''}
+      ${c.last_contact_at ? `<span>최근 ${fmtDT(c.last_contact_at)}</span>` : ''}</div></a>`;
+}
+async function renderList() {
+  const my = S.rid;
+  setTitle('기업', '<button id="addc">＋ 기업 추가</button>');
+  $('#addc').onclick = () => openCompanyEdit(null);
+  if (!S.districts.length) S.districts = must(await sb.rpc('district_list'));
+  const L = S.list;
+  const regions = [...new Set(S.districts.map((d) => d.region).filter(Boolean))];
+  const dists = S.districts.filter((d) => !L.region || d.region === L.region);
+  const pt = other();
+  if (my !== S.rid) return;
+  view().innerHTML = `<div class="card">
+    <form class="search" id="sf"><input id="q" type="search" placeholder="회사명·대표자·사업자번호·전화·업종" value="${esc(L.q)}"><button class="btn">검색</button></form>
+    <div class="filters">
+      <select data-f="stage"><option value="">단계 전체</option>${STAGES.map((s) => `<option${L.stage === s ? ' selected' : ''}>${s}</option>`).join('')}</select>
+      <select data-f="owner"><option value="">담당 전체</option><option value="me"${L.owner === 'me' ? ' selected' : ''}>내 담당</option>${pt ? `<option value="pt"${L.owner === 'pt' ? ' selected' : ''}>${esc(pt.name)} 담당</option>` : ''}<option value="none"${L.owner === 'none' ? ' selected' : ''}>미배정</option><option value="star"${L.owner === 'star' ? ' selected' : ''}>★ 관심기업</option></select>
+      <select data-f="region"><option value="">지역 전체</option>${regions.map((r) => `<option${L.region === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
+      <select data-f="district"><option value="">구·군 전체</option>${dists.map((d) => `<option value="${esc(d.district)}"${L.district === d.district ? ' selected' : ''}>${esc(d.district)}${L.region ? '' : ' (' + esc(d.region) + ')'} ${d.n}</option>`).join('')}</select>
+      <select data-f="grade"><option value="">등급 전체</option>${['A', 'B', 'C'].map((g) => `<option${L.grade === g ? ' selected' : ''}>${g}</option>`).join('')}</select>
+      <select data-f="acct"><option value="">계좌 전체</option><option value="none"${L.acct === 'none' ? ' selected' : ''}>계좌없음만</option><option value="check"${L.acct === 'check' ? ' selected' : ''}>대조필요만</option></select>
+      <select data-f="sort"><option value="cash"${L.sort === 'cash' ? ' selected' : ''}>현금성자산 큰 순</option><option value="retained"${L.sort === 'retained' ? ' selected' : ''}>잉여금 큰 순</option><option value="next"${L.sort === 'next' ? ' selected' : ''}>다음 연락 빠른 순</option><option value="last"${L.sort === 'last' ? ' selected' : ''}>최근 접촉 순</option><option value="name"${L.sort === 'name' ? ' selected' : ''}>회사명 순</option></select>
+      <button class="btn sec" id="reset" type="button">필터 초기화</button>
+    </div></div>
+    <div class="card"><div class="row"><b id="cnt"></b><button class="btn sm sec right" id="assign">담당 일괄지정</button></div><div id="rows"></div><div id="more"></div></div>`;
+  const draw = () => {
+    $('#cnt').textContent = `${L.count.toLocaleString()}개사`;
+    $('#rows').innerHTML = L.rows.length ? L.rows.map(listRow).join('') : '<div class="empty">조건에 맞는 기업이 없습니다.<br>설정 탭에서 엑셀을 가져오거나 필터를 바꿔 보세요.</div>';
+    $('#more').innerHTML = L.rows.length < L.count ? `<button class="btn sec block" id="mb">더 보기 (${(L.count - L.rows.length).toLocaleString()}개 남음)</button>` : '';
+    if ($('#mb')) $('#mb').onclick = async () => { $('#mb').disabled = true; await fetchList(true); draw(); };
+  };
+  const reload = async () => { await fetchList(); draw(); };
+  $('#sf').onsubmit = (e) => { e.preventDefault(); L.q = $('#q').value.trim(); reload(); };
+  $$('[data-f]').forEach((s) => (s.onchange = () => {
+    L[s.dataset.f] = s.value;
+    if (s.dataset.f === 'region') { L.district = ''; L._stale = true; renderList(); return; }
+    reload();
+  }));
+  $('#reset').onclick = () => { Object.assign(L, { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', _stale: true }); renderList(); };
+  $('#assign').onclick = () => openBulkAssign();
+  if (!L.rows.length || L._stale !== false) await fetchList();
+  L._stale = false;
+  draw();
+}
+function openBulkAssign() {
+  const L = S.list;
+  openSheet(`<h2>담당 일괄지정</h2><div class="sub">지금 필터에 걸린 기업 중 <b>담당이 비어 있는 곳</b>(${L.count.toLocaleString()}개 중)을 한 번에 지정합니다.</div>
+    <label>담당자</label><select id="ba">${memberOpts(S.me.user_id, false)}</select>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="go">지정</button></div>`, (p) => {
+    $('#go', p).onclick = async () => {
+      let q = applyFilters(sb.from('companies').update({ assignee: $('#ba', p).value }, { count: 'exact' })).is('assignee', null);
+      const r = await q.select('id'); must(r);
+      toast(`${(r.data || []).length.toLocaleString()}개사 지정 완료`); closeSheet(); L._stale = true; rerender();
+    };
+  });
+}
+
+// ───────── 기업 상세 ─────────
+async function renderCompany(id) {
+  const my = S.rid;
+  const [c, acts, deals, fus] = await Promise.all([
+    sb.from('companies').select('*').eq('id', id).single(),
+    sb.from('activities').select('*').eq('company_id', id).order('occurred_at', { ascending: false }),
+    sb.from('deals').select('*').eq('company_id', id).order('closed_on', { ascending: false }),
+    sb.from('followups').select('*').eq('company_id', id).eq('done', false).order('due_at'),
+  ]).then((rs) => rs.map(must));
+  S.list._stale = true;
+  setTitle(c.name, `<a href="#/list">목록</a>`);
+  const phones = [];
+  if (c.direct_phone) phones.push(['직통추정 ★먼저', c.direct_phone]);
+  if (c.phone) phones.push(['대표번호', c.phone]);
+  const tl = [
+    ...acts.map((a) => ({ t: a.occurred_at, html: `<div class="tl-item"><div class="h">${fmtDT(a.occurred_at)} · ${esc(a.kind)}${a.outcome ? ' · ' + esc(a.outcome) : ''}${a.contact_person ? ' · ' + esc(a.contact_person) : ''} ${memberBadge(a.user_id)}
+      <button class="btn sm sec" style="float:right;padding:2px 8px" data-delact="${a.id}">삭제</button></div><div class="b">${esc(a.summary || '')}</div></div>` })),
+    ...deals.map((d) => ({ t: d.closed_on + 'T23:59:59', html: `<div class="tl-item deal"><div class="h">${fmtD(d.closed_on)} · <b style="color:var(--ok)">${esc(d.kind)}</b> ${memberBadge(d.user_id)}
+      <button class="btn sm sec" style="float:right;padding:2px 8px" data-deldeal="${d.id}">삭제</button></div>
+      <div class="b">${esc(d.product || '')}${d.amount ? ' · ' + man(d.amount) : ''}${d.maturity_on ? ' · 만기 ' + fmtD(d.maturity_on) : ''}${d.memo ? '\n' + esc(d.memo) : ''}</div></div>` })),
+  ].sort((a, b) => new Date(b.t) - new Date(a.t));
+
+  if (my !== S.rid) return;
+  view().innerHTML = `<div class="card">
+      <div class="row wrap">${gradeBadge(c.grade)} ${acctBadge(c.account_status)} <span class="muted">${esc(c.source || '')}</span>
+        <button class="btn sm sec right" id="star">${c.starred ? '★ 관심' : '☆ 관심'}</button></div>
+      <div class="two" style="margin-top:10px">
+        <div><label style="margin-top:0">영업 단계</label><select id="stage">${STAGES.map((s) => `<option${s === c.stage ? ' selected' : ''}>${s}</option>`).join('')}</select></div>
+        <div><label style="margin-top:0">담당</label><select id="asg">${memberOpts(c.assignee)}</select></div>
+      </div>
+      <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}</div>
+      <div class="btns"><button class="btn" id="log">통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
+    </div>
+    ${fus.length ? `<div class="card next-box"><h3>다음 연락</h3>${fus.map((f) => `<div class="item"><div class="grow"><div class="t ${dueCls(f.due_at)}">${fmtDT(f.due_at)} (${rel(f.due_at)})</div><div class="d">${esc(f.note || '')} ${memberBadge(f.owner)}</div></div>
+      <button class="btn sm sec" data-editfu="${f.id}">변경</button><button class="btn sm ok" data-donefu="${f.id}">완료</button></div>`).join('')}</div>` : ''}
+    <div class="card"><h3>기록</h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다.</div>'}</div>
+    <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
+    <div class="card"><h3>회사 정보<button class="btn sm sec right" id="edit">수정</button></h3><div class="kv">
+      ${[['대표자', c.ceo], ['업종', c.industry], ['주소', c.address ? `<a href="https://map.kakao.com/link/search/${encodeURIComponent(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ''],
+        ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', c.homepage ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage)}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : ''],
+        ['현금성자산', c.cash != null ? eok(c.cash) : ''], ['미처분잉여금', c.retained != null ? eok(c.retained) : ''], ['자산총계', c.assets != null ? eok(c.assets) : ''],
+        ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['최대주주', c.major_holder], ['투자상품', c.products],
+        ['증권사거래', c.brokers], ['결산', c.report], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">감사보고서 원문</a>` : '']]
+        .filter(([, v]) => v).map(([k, v]) => `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
+    </div><div class="btns"><button class="btn warn sm" id="delc">기업 삭제</button></div></div>`;
+
+  const upd = async (patch, msg) => { must(await sb.from('companies').update(patch).eq('id', id)); if (msg) toast(msg); };
+  $('#stage').onchange = (e) => upd({ stage: e.target.value }, '단계 변경');
+  $('#asg').onchange = (e) => upd({ assignee: e.target.value || null }, '담당 변경');
+  $('#star').onclick = async () => { await upd({ starred: !c.starred }); rerender(); };
+  $('#memo').onblur = (e) => { if (e.target.value !== (c.memo || '')) { c.memo = e.target.value; upd({ memo: c.memo }, '메모 저장'); } };
+  $('#log').onclick = () => openActivity(id);
+  $('#next').onclick = () => openFollowup(id, null, c.assignee);
+  $('#deal').onclick = () => openDeal(id, c.stage);
+  $('#edit').onclick = () => openCompanyEdit(c);
+  $('#delc').onclick = async () => { if (confirm(`${c.name}을(를) 기록과 함께 삭제할까요?`)) { await sb.from('companies').delete().eq('id', id).then(must); S.districts = []; location.hash = '#/list'; } };
+  $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
+  $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
+  $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); rerender(); } }));
+  $$('[data-deldeal]').forEach((b) => (b.onclick = async () => { if (confirm('이 성사 기록을 삭제할까요?')) { must(await sb.from('deals').delete().eq('id', b.dataset.deldeal)); rerender(); } }));
+}
+
+// 다음 연락 입력 블록 (활동 기록·예약 공용)
+function nextBlock(due, owner, note = '', optional = true) {
+  const d = due ? new Date(due) : null;
+  return `<label>다음 연락${optional ? ' (선택)' : ''}</label>${chips('nx', NEXT, '')}
+    <div class="two" style="margin-top:8px"><input type="date" id="nd" value="${d ? ymd(d) : ''}"><input type="time" id="nt" value="${d ? hm(d) : '10:00'}" step="600"></div>
+    <div class="two" style="margin-top:8px"><input id="nn" placeholder="메모 (예: 대표님 출장 후 재연락)" value="${esc(note)}"><select id="no">${memberOpts(owner || S.me.user_id)}</select></div>
+    <div class="muted" style="margin-top:6px">전날 18시와 당일 아침 8시 30분에 푸시 알림이 갑니다.</div>`;
+}
+function bindNext(p) {
+  $('[data-chips="nx"]', p).addEventListener('pick', (e) => {
+    const code = e.detail, t = sod(); let d;
+    if (/^\d+$/.test(code)) d = addDays(t, +code);
+    else if (code === 'm1') { d = new Date(t); d.setMonth(d.getMonth() + 1); }
+    else { const dow = t.getDay() || 7; d = addDays(addDays(t, 8 - dow), +code[1] - 1); }
+    $('#nd', p).value = ymd(d);
+  });
+}
+function readNext(p) {
+  const d = $('#nd', p).value; if (!d) return null;
+  return { due_at: new Date(`${d}T${$('#nt', p).value || '10:00'}`).toISOString(), note: $('#nn', p).value.trim() || null, owner: $('#no', p).value || null };
+}
+
+// ───────── 통화·활동 기록 ─────────
+async function openActivity(companyId, preset = {}) {
+  const c = must(await sb.from('companies').select('id,name,stage,assignee').eq('id', companyId).single());
+  const at = preset.occurred_at ? new Date(preset.occurred_at) : new Date();
+  openSheet(`<h2>통화·활동 기록</h2><div class="sub">${esc(c.name)}</div>
+    <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
+    <label>유형</label>${chips('kind', KINDS, preset.kind || '전화')}
+    <label>결과</label>${chips('out', OUTCOMES, '')}
+    <label>통화 상대</label><input id="cp" placeholder="예: 김OO 재무팀장">
+    <label>내용</label><textarea id="sm" placeholder="통화 내용, 고객 반응, 요청사항"></textarea>
+    ${nextBlock(null, c.assignee)}
+    <label>영업 단계</label><select id="st">${STAGES.map((s) => `<option${s === (c.stage === '미접촉' ? '접촉중' : c.stage) ? ' selected' : ''}>${s}</option>`).join('')}</select>
+    <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="cl" checked style="width:auto"> 기존 연락 예약은 완료 처리</label>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    bindNext(p);
+    $('[data-chips="out"]', p).addEventListener('pick', (e) => {
+      const map = { '미팅 약속': '관심', '세미나 참석 확정': '세미나초대', '관심없음/거절': '거절' };
+      if (map[e.detail]) $('#st', p).value = map[e.detail];
+      if (['부재중', '재연락 요청'].includes(e.detail) && !$('#nd', p).value) $('[data-chips="nx"] [data-v="1"]', p).click();
+    });
+    $('#save', p).onclick = async () => {
+      const btn = $('#save', p); btn.disabled = true;
+      try {
+        must(await sb.from('activities').insert({
+          company_id: companyId, kind: chipVal(p, 'kind') || '전화', outcome: chipVal(p, 'out') || null,
+          occurred_at: new Date(`${$('#ad', p).value}T${$('#at', p).value || '00:00'}`).toISOString(),
+          contact_person: $('#cp', p).value.trim() || null, summary: $('#sm', p).value.trim() || null,
+        }));
+        if ($('#cl', p).checked) must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('company_id', companyId).eq('done', false));
+        const nx = readNext(p);
+        if (nx) must(await sb.from('followups').insert({ company_id: companyId, ...nx }));
+        const patch = { stage: $('#st', p).value };
+        if (!c.assignee) patch.assignee = S.me.user_id;
+        must(await sb.from('companies').update(patch).eq('id', companyId));
+        toast(nx ? `저장 · 다음 연락 ${fmtDT(nx.due_at)}` : '저장했습니다');
+        closeSheet(); rerender();
+      } catch { btn.disabled = false; }
+    };
+  });
+}
+
+// ───────── 다음 연락 예약 ─────────
+function openFollowup(companyId, fu = null, owner = null) {
+  openSheet(`<h2>${fu ? '연락 예약 변경' : '다음 연락 예약'}</h2>${nextBlock(fu?.due_at, fu ? fu.owner : owner, fu?.note || '', false)}
+    <div class="btns">${fu ? '<button class="btn warn" id="del">예약 삭제</button>' : '<button class="btn sec" data-close>취소</button>'}<button class="btn" id="save">저장</button></div>`, (p) => {
+    bindNext(p);
+    $('#save', p).onclick = async () => {
+      const nx = readNext(p); if (!nx) { toast('날짜를 골라 주세요'); return; }
+      if (fu) must(await sb.from('followups').update(nx).eq('id', fu.id));
+      else must(await sb.from('followups').insert({ company_id: companyId, ...nx }));
+      toast(`예약: ${fmtDT(nx.due_at)}`); closeSheet(); rerender();
+    };
+    if (fu) $('#del', p).onclick = async () => { must(await sb.from('followups').delete().eq('id', fu.id)); closeSheet(); rerender(); };
+  });
+}
+
+// ───────── 성사 기록 ─────────
+function openDeal(companyId, stage) {
+  openSheet(`<h2>성사 기록</h2>
+    <label>구분</label>${chips('dk', DEAL_KINDS, '계좌개설')}
+    <label>상품</label>${chips('pr', PRODUCTS, [], true)}<input id="pr2" placeholder="상품명 직접 입력 (예: 국고채 3년물)" style="margin-top:8px">
+    <div class="two"><div><label>금액 (만원)</label><input id="am" type="number" inputmode="numeric" placeholder="예: 50000 = 5억"></div><div><label>일자</label><input id="dd" type="date" value="${ymd(new Date())}"></div></div>
+    <div id="amv" class="muted"></div>
+    <label>만기일 (있으면 — 만기 7일 전·전날 알림)</label><input id="mt" type="date">
+    <label>메모</label><textarea id="mm" style="min-height:64px" placeholder="계좌번호·주민번호 등 개인정보는 적지 마세요"></textarea>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn ok" id="save">저장</button></div>`, (p) => {
+    $('#am', p).oninput = (e) => ($('#amv', p).textContent = man(e.target.value));
+    $('#save', p).onclick = async () => {
+      const kind = chipVal(p, 'dk') || '기타';
+      const prods = chipVal(p, 'pr'), extra = $('#pr2', p).value.trim();
+      must(await sb.from('deals').insert({
+        company_id: companyId, kind, product: [...prods, extra].filter(Boolean).join(', ') || null,
+        amount: $('#am', p).value ? +$('#am', p).value : null, closed_on: $('#dd', p).value, maturity_on: $('#mt', p).value || null,
+        memo: $('#mm', p).value.trim() || null,
+      }));
+      const target = kind === '계좌개설' ? '계좌개설' : kind === '기타' ? null : '상품가입';
+      if (target && STAGES.indexOf(stage) < STAGES.indexOf(target) || ['보류', '거절'].includes(stage) && target)
+        must(await sb.from('companies').update({ stage: target }).eq('id', companyId));
+      toast('성사 기록 저장 🎉'); closeSheet(); rerender();
+    };
+  });
+}
+
+// ───────── 기업 추가·수정 ─────────
+function openCompanyEdit(c) {
+  const F = [['name', '회사명 *'], ['ceo', '대표자'], ['phone', '대표번호'], ['direct_phone', '직통번호'], ['address', '주소'], ['industry', '업종'], ['biz_no', '사업자번호'], ['homepage', '홈페이지'], ['cash', '현금성자산(억)'], ['retained', '미처분잉여금(억)']];
+  openSheet(`<h2>${c ? '회사 정보 수정' : '기업 직접 추가'}</h2><div class="sub">${c ? '' : '현장에서 찾은 회사를 바로 등록합니다.'}</div>
+    ${F.map(([k, l]) => `<label>${l}</label><input data-k="${k}" value="${esc(c?.[k] ?? '')}"${['cash', 'retained'].includes(k) ? ' type="number" step="0.1" inputmode="decimal"' : ''}${k === 'phone' || k === 'direct_phone' ? ' type="tel"' : ''}>`).join('')}
+    ${c ? '' : `<label>메모</label><textarea data-k="memo"></textarea>`}
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    $('#save', p).onclick = async () => {
+      const o = {};
+      $$('[data-k]', p).forEach((i) => { const v = i.value.trim(); o[i.dataset.k] = v === '' ? null : ['cash', 'retained'].includes(i.dataset.k) ? +v : v; });
+      if (!o.name) { toast('회사명을 입력해 주세요'); return; }
+      if (o.biz_no) o.biz_no = fmtBiz(o.biz_no);
+      if (o.address && !c) Object.assign(o, regionOf(o.address));
+      if (c) { must(await sb.from('companies').update(o).eq('id', c.id)); closeSheet(); rerender(); }
+      else {
+        const r = must(await sb.from('companies').insert({ ...o, source: '직접 추가', assignee: S.me.user_id }).select('id').single());
+        S.districts = []; closeSheet(); location.hash = `#/c/${r.id}`;
+      }
+    };
+  });
+}
+const fmtBiz = (v) => { const d = String(v).replace(/\D/g, ''); return d.length === 10 ? `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}` : String(v).trim(); };
+function regionOf(addr) {
+  const a = String(addr || '');
+  let m;
+  if ((m = a.match(/^(서울특별시|서울)\s+(\S+구)/))) return { region: '서울', district: m[2] };
+  if ((m = a.match(/^울산(?:광역시)?\s+(\S+[구군])/))) return { region: '울산', district: m[1] };
+  if ((m = a.match(/창원시\s*(\S+구)/))) return { region: '창원', district: m[1] };
+  if ((m = a.match(/^(\S+?)(특별시|광역시|특별자치시|특별자치도|도)?\s+(\S+[시군구])/))) return { region: m[1].replace(/(특별시|광역시|특별자치시|특별자치도)$/, ''), district: m[3] };
+  return {};
+}
+
+// ───────── 일정 ─────────
+async function renderPlan() {
+  const my = S.rid;
+  setTitle('일정', `<button id="mine">${S.planMine ? '내 일정' : '전체 일정'} ▾</button>`);
+  $('#mine').onclick = () => { S.planMine = !S.planMine; rerender(); };
+  const start = addDays(sod(), S.planFrom), end = addDays(start, 14);
+  let q = sb.from('followups').select('id,due_at,note,owner,company_id,companies(id,name,phone,direct_phone,grade,stage)').eq('done', false).lt('due_at', end.toISOString()).order('due_at');
+  if (S.planFrom > 0) q = q.gte('due_at', start.toISOString());
+  if (S.planMine) q = q.eq('owner', S.me.user_id);
+  const fu = must(await q);
+  const groups = {};
+  fu.forEach((f) => { const k = dayDiff(f.due_at) < 0 ? 'over' : ymd(new Date(f.due_at)); (groups[k] ||= []).push(f); });
+  const keys = Object.keys(groups).sort((a, b) => (a === 'over' ? -1 : b === 'over' ? 1 : a < b ? -1 : 1));
+  if (my !== S.rid) return;
+  view().innerHTML = `<div class="card row"><button class="btn sm sec" id="prev"${S.planFrom <= 0 ? ' disabled' : ''}>◀ 이전 2주</button>
+      <div class="grow" style="text-align:center;font-weight:600">${fmtD(start)} ~ ${fmtD(addDays(end, -1))}</div><button class="btn sm sec" id="nextp">다음 2주 ▶</button></div>
+    <div class="card">${keys.length ? keys.map((k) => `<div class="date-h">${k === 'over' ? '<span class="due-over">기한 지남</span>' : `${fmtD(k)} · ${rel(k)}`}</div>${groups[k].map((f) => {
+      const c = f.companies || {}, p = firstPhone(c.direct_phone || c.phone);
+      return `<div class="item"><div class="grow"><a class="t" href="#/c/${c.id}">${esc(c.name)}</a> ${stageBadge(c.stage)} ${memberBadge(f.owner)}<div class="d">${k === 'over' ? fmtDT(f.due_at) : hm(new Date(f.due_at))}${f.note ? ' · ' + esc(f.note) : ''}</div></div>
+        ${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}<button class="btn sm sec" data-log="${c.id}">기록</button></div>`;
+    }).join('')}`).join('') : '<div class="empty">이 기간에 예약된 연락이 없습니다.</div>'}</div>`;
+  $('#prev').onclick = () => { S.planFrom = Math.max(0, S.planFrom - 14); rerender(); };
+  $('#nextp').onclick = () => { S.planFrom += 14; rerender(); };
+  $$('[data-log]').forEach((b) => (b.onclick = () => openActivity(+b.dataset.log)));
+}
+
+// ───────── 성과 ─────────
+async function renderDeals() {
+  const my = S.rid;
+  setTitle('성과');
+  const deals = must(await sb.from('deals').select('*,companies(id,name)').order('closed_on', { ascending: false }).limit(1000));
+  const now = new Date(), ym = ymd(now).slice(0, 7);
+  const sum = (arr, k) => arr.filter((d) => d.kind === k);
+  const month = deals.filter((d) => d.closed_on.startsWith(ym));
+  const byMember = S.members.map((m) => {
+    const mine = deals.filter((d) => d.user_id === m.user_id);
+    return `<div class="stat"><b>${sum(mine, '계좌개설').length} / ${sum(mine, '상품가입').length}</b><span>${esc(m.name)} 계좌/상품</span></div>`;
+  }).join('');
+  const amt = (arr) => arr.reduce((a, d) => a + (+d.amount || 0), 0);
+  const mats = deals.filter((d) => d.maturity_on && dayDiff(d.maturity_on) >= 0 && dayDiff(d.maturity_on) <= 60).sort((a, b) => (a.maturity_on < b.maturity_on ? -1 : 1));
+  const list = deals.filter((d) => !S.dealKind || d.kind === S.dealKind);
+  if (my !== S.rid) return;
+  view().innerHTML = `<div class="card"><h3>누적 성과</h3><div class="stats">
+      <div class="stat"><b>${sum(deals, '계좌개설').length}</b><span>계좌개설</span></div>
+      <div class="stat"><b>${sum(deals, '상품가입').length}</b><span>상품가입</span></div>
+      <div class="stat"><b style="font-size:15px">${man(amt(deals)) || '0원'}</b><span>누적 금액</span></div></div>
+      <h3 style="margin-top:14px">이번 달</h3><div class="stats">
+      <div class="stat"><b>${sum(month, '계좌개설').length}</b><span>계좌개설</span></div>
+      <div class="stat"><b>${sum(month, '상품가입').length}</b><span>상품가입</span></div>
+      <div class="stat"><b style="font-size:15px">${man(amt(month)) || '0원'}</b><span>금액</span></div></div>
+      ${S.members.length > 1 ? `<h3 style="margin-top:14px">담당별 (누적)</h3><div class="stats" style="grid-template-columns:1fr 1fr">${byMember}</div>` : ''}</div>
+    ${mats.length ? `<div class="card"><h3>만기 예정 (60일)</h3>${mats.map((d) => `<a class="list-row" href="#/c/${d.company_id}"><div class="t">${esc(d.companies?.name)} <span class="${dayDiff(d.maturity_on) <= 7 ? 'due-today' : ''}">D-${dayDiff(d.maturity_on)}</span></div><div class="d">${fmtD(d.maturity_on)} · ${esc(d.product || d.kind)}${d.amount ? ' · ' + man(d.amount) : ''}</div></a>`).join('')}</div>` : ''}
+    <div class="card"><div class="row" style="margin-bottom:6px">${chips('dkf', [['전체', ''], ...DEAL_KINDS.map((k) => [k, k])], S.dealKind)}</div>
+      ${list.length ? list.map((d) => `<a class="list-row" href="#/c/${d.company_id}"><div class="row"><div class="grow t">${esc(d.companies?.name)}</div><span class="badge s5">${esc(d.kind)}</span> ${memberBadge(d.user_id)}</div>
+        <div class="d">${fmtD(d.closed_on)}${d.product ? ' · ' + esc(d.product) : ''}${d.amount ? ' · ' + man(d.amount) : ''}${d.maturity_on ? ' · 만기 ' + fmtD(d.maturity_on) : ''}</div></a>`).join('') : '<div class="empty">아직 성사 기록이 없습니다.<br>기업 화면의 [성사 기록] 버튼으로 남겨 주세요.</div>'}</div>`;
+  $('[data-chips="dkf"]').addEventListener('pick', (e) => { S.dealKind = e.detail; renderDeals(); });
+}
+
+// ───────── 설정 ─────────
+async function renderSettings() {
+  const my = S.rid;
+  setTitle('설정');
+  const pt = other();
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent), standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const pushOK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const subs = must(await sb.from('push_subs').select('id,ua,created_at'));
+  let thisSub = null;
+  if (pushOK) { const reg = await navigator.serviceWorker.getRegistration(); thisSub = await reg?.pushManager.getSubscription(); }
+  if (my !== S.rid) return;
+  view().innerHTML = `<div class="card"><h3>팀</h3>
+      <div class="item"><div class="grow"><div class="t">${esc(S.me.name)} ${memberBadge(S.me.user_id)}</div><div class="d">${esc(S.me.email || '')} · 나</div></div><button class="btn sm sec" id="rn">이름 변경</button></div>
+      <div class="item"><div class="grow">${pt ? `<div class="t">${esc(pt.name)} ${memberBadge(pt.user_id)}</div><div class="d">${esc(pt.email || '')} · 파트너</div>` : '<div class="t">파트너 미가입</div><div class="d">파트너가 이 앱 주소에서 [처음 가입]을 하면 자동으로 팀원이 됩니다.</div>'}</div></div></div>
+    <div class="card"><h3>알림</h3>
+      ${!pushOK ? `<div class="note">${isIOS && !standalone ? '아이폰은 Safari 공유 버튼 → <b>홈 화면에 추가</b>로 설치한 뒤, 설치된 앱에서 알림을 켤 수 있습니다.' : '이 브라우저는 푸시 알림을 지원하지 않습니다. 휴대폰 Chrome(안드로이드)이나 홈 화면에 추가한 아이폰 앱에서 켜 주세요.'}</div>`
+        : `<div class="muted">상태: <b>${thisSub && Notification.permission === 'granted' ? '이 기기 알림 켜짐 ✅' : '이 기기 알림 꺼짐'}</b> · 등록 기기 ${subs.length}대</div>
+           <div class="btns"><button class="btn" id="pon">${thisSub ? '알림 다시 등록' : '이 기기 알림 켜기'}</button>${thisSub ? '<button class="btn sec" id="ptest">테스트 알림</button><button class="btn sec" id="poff">끄기</button>' : ''}</div>`}
+      <p class="muted">매일 <b>18시</b>에 내일 연락할 곳, <b>8시 30분</b>에 오늘 연락할 곳과 만기 예정을 알려 드립니다. (발송 서버 사정으로 최대 30분가량 늦을 수 있습니다)</p></div>
+    <div class="card"><h3>데이터 가져오기</h3>
+      <div class="muted">타겟리스트 엑셀(.xlsx)을 고르면 기업이 등록됩니다. 여러 파일을 한 번에 골라도 되고, 같은 사업자번호는 하나로 합쳐집니다. 다시 가져와도 단계·담당·기록은 그대로 유지됩니다.</div>
+      <input type="file" id="xf" accept=".xlsx,.xls,.csv" multiple style="margin-top:10px"><div class="progress" hidden id="pg"><div></div></div><div id="pgt" class="muted" style="margin-top:6px"></div></div>
+    <div class="card"><h3>내보내기 (백업)</h3><div class="btns"><button class="btn sec" data-exp="companies">기업</button><button class="btn sec" data-exp="activities">활동 기록</button><button class="btn sec" data-exp="deals">성사 기록</button></div>
+      <div class="muted" style="margin-top:6px">엑셀에서 열리는 CSV 파일로 저장됩니다.</div></div>
+    <div class="card"><div class="btns"><button class="btn warn" id="lo">로그아웃</button></div></div>`;
+  $('#rn').onclick = async () => {
+    const n = prompt('표시할 이름', S.me.name); if (!n?.trim()) return;
+    must(await sb.from('members').update({ name: n.trim() }).eq('user_id', S.me.user_id)); S.me.name = n.trim(); renderSettings();
+  };
+  $('#lo').onclick = () => sb.auth.signOut();
+  if ($('#pon')) $('#pon').onclick = () => enablePush().then(renderSettings);
+  if ($('#poff')) $('#poff').onclick = async () => { const s = thisSub; await sb.from('push_subs').delete().eq('endpoint', s.endpoint); await s.unsubscribe(); renderSettings(); };
+  if ($('#ptest')) $('#ptest').onclick = async () => { const reg = await navigator.serviceWorker.ready; reg.showNotification('영업노트 테스트', { body: '이 기기에서 알림을 받을 수 있습니다.', icon: 'icons/icon-192.png' }); };
+  $('#xf').onchange = (e) => importFiles([...e.target.files]);
+  $$('[data-exp]').forEach((b) => (b.onclick = () => exportCSV(b.dataset.exp)));
+}
+
+// ───────── 푸시 ─────────
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => { s = s.replace(/-/g, '+').replace(/_/g, '/'); s += '='.repeat((4 - (s.length % 4)) % 4); return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); };
+async function enablePush() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('알림 권한이 거부되었습니다. 휴대폰 설정에서 허용해 주세요.', 4000); return; }
+    let pub = must(await sb.rpc('get_vapid_public'));
+    if (!pub) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      const raw = await crypto.subtle.exportKey('raw', kp.publicKey);
+      pub = must(await sb.rpc('init_vapid', { pub: b64u(raw), priv: jwk.d }));
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
+    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(pub) });
+    const j = sub.toJSON();
+    must(await sb.from('push_subs').upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 200), user_id: S.me.user_id }, { onConflict: 'endpoint' }));
+    toast('이 기기에서 알림을 받습니다 ✅');
+  } catch (err) { console.error(err); toast('알림 설정 실패: ' + (err.message || err), 5000); }
+}
+
+// ───────── 엑셀 가져오기 ─────────
+const HMAP = {
+  등급: 'grade', 회사명: 'name', 대표자: 'ceo', 사업자등록번호: 'biz_no', 구: 'district', 주소: 'address', 대표번호: 'phone',
+  직통추정번호: 'direct_phone', 팩스: 'fax', 홈페이지: 'homepage', 업종: 'industry', 설립일: 'founded', 현금성자산: 'cash',
+  미처분이익잉여금: 'retained', 자산총계: 'assets', 자본총계: 'equity', 매출액: 'revenue', 영업이익: 'op_income', 당기순이익: 'net_income',
+  '최대주주(추정)': 'major_holder', 최대주주유형: 'holder_type', 투자상품: 'products', 증권사거래: 'brokers', 보고서: 'report',
+  원문링크: 'dart_url', 당사계좌_대조결과: 'account_status', 출처: 'source', 지역: 'region',
+};
+const NUM = new Set(['cash', 'retained', 'assets', 'equity', 'revenue', 'op_income', 'net_income']);
+function sourceLabel(fn) {
+  if (/V1|서남권/.test(fn)) return '서남권6구';
+  if (/V3|200억/.test(fn)) return '서울 현금200억+';
+  if (/V2|서울전역/.test(fn)) return '서울';
+  if (/울산/.test(fn)) return '울산';
+  if (/창원/.test(fn)) return '창원';
+  return fn.replace(/\.\w+$/, '');
+}
+const acctNorm = (v) => { v = String(v || ''); return !v ? null : v.startsWith('계좌없음 추정') ? '계좌없음(추정)' : v.startsWith('계좌없음') ? '계좌없음' : v.includes('미포함') ? '대조필요' : v; };
+async function importFiles(files) {
+  if (!files.length) return;
+  const pg = $('#pg'), pgt = $('#pgt'); pg.hidden = false;
+  const set = (r, t) => { $('#pg div').style.width = Math.round(r * 100) + '%'; pgt.textContent = t; };
+  try {
+    set(0.02, '엑셀 읽는 중…');
+    const XLSX = window.XLSX || await new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/xlsx.full.min.js'; sc.onload = () => ok(window.XLSX); sc.onerror = no; document.head.appendChild(sc); });
+    const map = new Map();
+    for (const f of files) {
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      const names = wb.SheetNames.filter((n) => /^타겟리스트/.test(n));
+      const sheets = names.length ? names : wb.SheetNames.filter((n) => !/안내|제외|원천|계좌없음_신규/.test(n));
+      for (const sn of sheets) {
+        const ws = wb.Sheets[sn], range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+        const head = []; for (let C = range.s.c; C <= range.e.c; C++) head.push(String(ws[XLSX.utils.encode_cell({ r: range.s.r, c: C })]?.v ?? '').trim());
+        if (!head.includes('회사명')) continue;
+        const src = sourceLabel(f.name);
+        for (let R = range.s.r + 1; R <= range.e.r; R++) {
+          const o = {};
+          head.forEach((h, i) => {
+            const key = HMAP[h]; if (!key) return;
+            const cell = ws[XLSX.utils.encode_cell({ r: R, c: range.s.c + i })]; if (!cell) return;
+            let v = key === 'dart_url' ? cell.l?.Target || (String(cell.v).startsWith('http') ? cell.v : null) : cell.v;
+            if (v == null || v === '') return;
+            if (NUM.has(key)) { v = +String(v).replace(/,/g, ''); if (!isFinite(v)) return; } else v = String(v).trim();
+            o[key] = v;
+          });
+          if (!o.name) continue;
+          if (o.account_status) o.account_status = acctNorm(o.account_status);
+          const reg = regionOf(o.address);
+          o.region ||= reg.region || null; o.district ||= reg.district || null;
+          o.biz_no = o.biz_no ? fmtBiz(o.biz_no) : 'M:' + o.name.replace(/\s/g, '');
+          const prev = map.get(o.biz_no);
+          const srcs = new Set([...(prev?.source || '').split(', ').filter(Boolean), ...(o.source || src).split(', ')]);
+          const merged = { ...(prev || {}), ...o, source: [...srcs].join(', ') };
+          if (prev?.account_status && !o.account_status) merged.account_status = prev.account_status;
+          map.set(o.biz_no, merged);
+        }
+      }
+    }
+    const rows = [...map.values()];
+    if (!rows.length) { set(0, '가져올 기업을 찾지 못했습니다. 타겟리스트 엑셀이 맞는지 확인해 주세요.'); return; }
+    const keys = new Set(rows.flatMap(Object.keys));
+    const full = rows.map((r) => Object.fromEntries([...keys].map((k) => [k, r[k] ?? null])));
+    const B = 300;
+    for (let i = 0; i < full.length; i += B) {
+      must(await sb.from('companies').upsert(full.slice(i, i + B), { onConflict: 'biz_no' }));
+      set((i + B) / full.length, `${Math.min(i + B, full.length).toLocaleString()} / ${full.length.toLocaleString()}개사 저장 중…`);
+    }
+    set(1, `완료: ${full.length.toLocaleString()}개사를 가져왔습니다.`);
+    S.districts = []; S.list._stale = true;
+    toast('가져오기 완료');
+  } catch (err) { console.error(err); set(0, '가져오기 실패: ' + (err.message || err)); }
+}
+
+// ───────── CSV 내보내기 ─────────
+async function fetchAll(table, cols, order) {
+  const out = [];
+  for (let i = 0; ; i += 1000) {
+    const d = must(await sb.from(table).select(cols).order(order).range(i, i + 999));
+    out.push(...d); if (d.length < 1000) break;
+  }
+  return out;
+}
+async function exportCSV(kind) {
+  toast('파일 만드는 중…');
+  let rows, head;
+  if (kind === 'companies') {
+    const d = await fetchAll('companies', '*', 'id');
+    head = ['회사명', '대표자', '사업자번호', '지역', '구', '주소', '대표번호', '직통번호', '업종', '등급', '현금성자산(억)', '미처분잉여금(억)', '계좌대조', '출처', '단계', '담당', '최근접촉', '다음연락', '메모'];
+    rows = d.map((c) => [c.name, c.ceo, c.biz_no?.startsWith('M:') ? '' : c.biz_no, c.region, c.district, c.address, c.phone, c.direct_phone, c.industry, c.grade, c.cash, c.retained, c.account_status, c.source, c.stage, memberName(c.assignee), fmtDT(c.last_contact_at), fmtDT(c.next_at), c.memo]);
+  } else if (kind === 'activities') {
+    const d = await fetchAll('activities', '*,companies(name)', 'occurred_at');
+    head = ['일시', '회사명', '유형', '결과', '상대', '내용', '기록자'];
+    rows = d.map((a) => [new Date(a.occurred_at).toLocaleString('ko-KR'), a.companies?.name, a.kind, a.outcome, a.contact_person, a.summary, memberName(a.user_id)]);
+  } else {
+    const d = await fetchAll('deals', '*,companies(name)', 'closed_on');
+    head = ['일자', '회사명', '구분', '상품', '금액(만원)', '만기일', '메모', '담당'];
+    rows = d.map((x) => [x.closed_on, x.companies?.name, x.kind, x.product, x.amount, x.maturity_on, x.memo, memberName(x.user_id)]);
+  }
+  const csv = '\ufeff' + [head, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `영업노트_${{ companies: '기업', activities: '활동', deals: '성사' }[kind]}_${ymd(new Date())}.csv`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}

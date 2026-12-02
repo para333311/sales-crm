@@ -1,0 +1,63 @@
+// 매일 GitHub Actions가 실행: 연락 예약·만기 알림을 팀원 휴대폰으로 푸시합니다.
+import webpush from 'web-push';
+import { createClient } from '@supabase/supabase-js';
+import { readFileSync } from 'node:fs';
+
+const cfg = readFileSync(new URL('../config.js', import.meta.url), 'utf8');
+const URL_ = process.env.SUPABASE_URL || cfg.match(/SUPABASE_URL\s*=\s*'([^']+)'/)[1];
+const KEY = process.env.SUPABASE_SERVICE_KEY;
+if (!KEY) { console.log('SUPABASE_SERVICE_KEY 비밀값이 없습니다. 저장소 Settings → Secrets에 등록해 주세요.'); process.exit(1); }
+const sb = createClient(URL_, KEY, { auth: { persistSession: false } });
+const must = ({ data, error }) => { if (error) throw error; return data; };
+
+// 한국시간 기준 날짜 계산
+const KST = 9 * 3600e3;
+const kstNow = new Date(Date.now() + KST);
+const dayStart = (off) => new Date(Date.UTC(kstNow.getUTCFullYear(), kstNow.getUTCMonth(), kstNow.getUTCDate() + off) - KST);
+const kstYmd = (off) => new Date(dayStart(off).getTime() + KST).toISOString().slice(0, 10);
+const kstHM = (iso) => new Date(new Date(iso).getTime() + KST).toISOString().slice(11, 16);
+const mode = process.env.MODE || (kstNow.getUTCHours() >= 12 ? 'evening' : 'morning');
+console.log('mode', mode, 'KST', kstNow.toISOString());
+
+const conf = Object.fromEntries(must(await sb.from('app_config').select('key,value')).map((r) => [r.key, r.value]));
+if (!conf.vapid_public || !conf.vapid_private) { console.log('아직 앱에서 알림을 켠 기기가 없습니다.'); process.exit(0); }
+webpush.setVapidDetails(process.env.GITHUB_REPOSITORY_OWNER ? `https://${process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()}.github.io/` : 'mailto:noreply@example.com', conf.vapid_public, conf.vapid_private);
+
+const members = must(await sb.from('members').select('user_id,name'));
+const subs = must(await sb.from('push_subs').select('*'));
+const out = Object.fromEntries(members.map((m) => [m.user_id, []]));
+const forOwner = (owner, msg) => (owner && out[owner] ? [owner] : members.map((m) => m.user_id)).forEach((u) => out[u].push(msg));
+
+if (mode === 'test') {
+  members.forEach((m) => out[m.user_id].push({ title: '영업노트 알림 테스트', body: `${m.name}님, 알림 발송 서버가 정상입니다.` }));
+} else {
+  const off = mode === 'evening' ? 1 : 0;
+  const fus = must(await sb.from('followups').select('due_at,note,owner,companies(name)').eq('done', false)
+    .gte('due_at', dayStart(off).toISOString()).lt('due_at', dayStart(off + 1).toISOString()).order('due_at'));
+  const by = {};
+  fus.forEach((f) => (f.owner && out[f.owner] ? [f.owner] : members.map((m) => m.user_id)).forEach((u) => (by[u] ||= []).push(f)));
+  for (const [u, list] of Object.entries(by)) {
+    const head = `${mode === 'evening' ? '내일' : '오늘'} 연락 ${list.length}곳`;
+    const body = list.slice(0, 6).map((f) => `${kstHM(f.due_at)} ${f.companies?.name}${f.note ? ' – ' + f.note : ''}`).join('\n') + (list.length > 6 ? `\n외 ${list.length - 6}곳` : '');
+    out[u].push({ title: head, body, url: './#/today', tag: 'fu-' + mode });
+  }
+  if (mode === 'morning') {
+    const over = must(await sb.from('followups').select('id,owner').eq('done', false).lt('due_at', dayStart(0).toISOString()));
+    const oc = {}; over.forEach((f) => (f.owner && out[f.owner] ? [f.owner] : members.map((m) => m.user_id)).forEach((u) => (oc[u] = (oc[u] || 0) + 1)));
+    for (const [u, n] of Object.entries(oc)) out[u].push({ title: `기한 지난 연락 ${n}건`, body: '오늘 화면에서 확인해 주세요.', url: './#/today', tag: 'over' });
+    const mats = must(await sb.from('deals').select('maturity_on,product,kind,user_id,companies(name)').in('maturity_on', [kstYmd(1), kstYmd(7)]));
+    mats.forEach((d) => forOwner(d.user_id, { title: `만기 ${d.maturity_on === kstYmd(1) ? '내일' : '7일 전'}: ${d.companies?.name}`, body: `${d.product || d.kind} · 만기 ${d.maturity_on}`, url: './#/deals', tag: 'mat-' + d.maturity_on + d.companies?.name }));
+  }
+}
+
+let sent = 0, gone = 0;
+for (const s of subs) {
+  for (const msg of out[s.user_id] || []) {
+    try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg), { TTL: 6 * 3600 }); sent++; }
+    catch (e) {
+      if ([404, 410].includes(e.statusCode)) { await sb.from('push_subs').delete().eq('id', s.id); gone++; break; }
+      console.log('발송 실패', e.statusCode || '', e.body || e.message);
+    }
+  }
+}
+console.log(`발송 ${sent}건, 만료 기기 정리 ${gone}대`);
