@@ -531,6 +531,8 @@ function regionOf(addr) {
   const a = String(addr || '');
   let m;
   if ((m = a.match(/^(서울특별시|서울)\s+(\S+구)/))) return { region: '서울', district: m[2] };
+  if ((m = a.match(/^(서울특별시|서울)\s+(\S+)/))) return { region: '서울', district: /구$/.test(m[2]) ? m[2] : (/동$/.test(m[2]) ? null : m[2] + '구') };
+  if (/창원시/.test(a)) return { region: '창원', district: (a.match(/창원시\s*(\S+구)/) || [])[1] || null };
   if ((m = a.match(/^울산(?:광역시)?\s+(\S+[구군])/))) return { region: '울산', district: m[1] };
   if ((m = a.match(/창원시\s*(\S+구)/))) return { region: '창원', district: m[1] };
   if ((m = a.match(/^(\S+?)(특별시|광역시|특별자치시|특별자치도|도)?\s+(\S+[시군구])/))) return { region: m[1].replace(/(특별시|광역시|특별자치시|특별자치도)$/, ''), district: m[3] };

@@ -4,7 +4,7 @@
   "type": "module",
   "description": "영업노트 알림 발송 스크립트 (GitHub Actions)",
   "dependencies": {
-    "@supabase/supabase-js": "2.45.4",
+    "@supabase/supabase-js": "2.119.2",
     "web-push": "3.6.7"
   }
 }
