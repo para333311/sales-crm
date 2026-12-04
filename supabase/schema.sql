@@ -227,3 +227,15 @@ grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to service_role;
 grant execute on all functions in schema public to service_role;
+
+-- 당사 법인리스트에서 가져오는 추가 정보 (2026-12 추가)
+alter table public.companies
+  add column if not exists phone2 text,
+  add column if not exists ceo_school text,
+  add column if not exists employees int,
+  add column if not exists corp_form text,
+  add column if not exists credit text,
+  add column if not exists mgmt text,
+  add column if not exists liq_fin numeric,
+  add column if not exists pot_reg text,
+  add column if not exists fin_hist text;
