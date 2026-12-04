@@ -242,3 +242,6 @@ alter table public.companies
 
 -- DART 공시 대조 결과 (2026-12 추가)
 alter table public.companies add column if not exists dart_check text;
+
+-- 만남 준비(신규사업·대화 주제)·키맨 (2026-12 추가)
+alter table public.companies add column if not exists insight jsonb, add column if not exists keyman text;

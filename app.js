@@ -355,10 +355,10 @@ async function renderCompany(id) {
   if (c.phone) phones.push(['대표번호', c.phone]);
   if (c.phone2) phones.push(['당사DB 번호', c.phone2]);
   const tl = [
-    ...acts.map((a) => ({ t: a.occurred_at, html: `<div class="tl-item"><div class="h">${fmtDT(a.occurred_at)} · ${esc(a.kind)}${a.outcome ? ' · ' + esc(a.outcome) : ''}${a.contact_person ? ' · ' + esc(a.contact_person) : ''} ${memberBadge(a.user_id)}
-      <button class="btn sm sec" style="float:right;padding:2px 8px" data-delact="${a.id}">삭제</button></div><div class="b">${esc(a.summary || '')}</div></div>` })),
+    ...acts.map((a, i) => ({ t: a.occurred_at, html: `<div class="tl-item"><div class="h"><b class="nth">${acts.length - i}차</b> ${fmtDT(a.occurred_at)} · ${esc(a.kind)}${a.outcome ? ' · ' + esc(a.outcome) : ''}${a.contact_person ? ' · ' + esc(a.contact_person) : ''} ${memberBadge(a.user_id)}
+      <span class="tl-btns"><button class="btn sm sec" data-editact="${a.id}">수정·추가</button><button class="btn sm sec" data-delact="${a.id}">삭제</button></span></div><div class="b">${esc(a.summary || '')}</div></div>` })),
     ...deals.map((d) => ({ t: d.closed_on + 'T23:59:59', html: `<div class="tl-item deal"><div class="h">${fmtD(d.closed_on)} · <b style="color:var(--ok)">${esc(d.kind)}</b> ${memberBadge(d.user_id)}
-      <button class="btn sm sec" style="float:right;padding:2px 8px" data-deldeal="${d.id}">삭제</button></div>
+      <span class="tl-btns"><button class="btn sm sec" data-editdeal="${d.id}">수정</button><button class="btn sm sec" data-deldeal="${d.id}">삭제</button></span></div>
       <div class="b">${esc(d.product || '')}${d.amount ? ' · ' + man(d.amount) : ''}${d.maturity_on ? ' · 만기 ' + fmtD(d.maturity_on) : ''}${d.memo ? '\n' + esc(d.memo) : ''}</div></div>` })),
   ].sort((a, b) => new Date(b.t) - new Date(a.t));
 
@@ -371,11 +371,15 @@ async function renderCompany(id) {
         <div><label style="margin-top:0">담당</label><select id="asg">${memberOpts(c.assignee)}</select></div>
       </div>
       <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}</div>
-      <div class="btns"><button class="btn" id="log">통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
+      <div class="btns"><button class="btn" id="log">＋ 통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
+      ${acts.length ? `<div class="muted" style="margin-top:8px">지금까지 ${actSummary(acts)}</div>` : ''}
     </div>
     ${fus.length ? `<div class="card next-box"><h3>다음 연락</h3>${fus.map((f) => `<div class="item"><div class="grow"><div class="t ${dueCls(f.due_at)}">${fmtDT(f.due_at)} (${rel(f.due_at)})</div><div class="d">${esc(f.note || '')} ${memberBadge(f.owner)}</div></div>
       <button class="btn sm sec" data-editfu="${f.id}">변경</button><button class="btn sm ok" data-donefu="${f.id}">완료</button></div>`).join('')}</div>` : ''}
-    <div class="card"><h3>기록</h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다.</div>'}</div>
+    <div class="card"><h3>키맨 (법인·자금 담당자)<button class="btn sm sec right" id="keyman">${c.keyman ? '수정' : '입력'}</button></h3>
+      ${c.keyman ? `<div class="b" style="white-space:pre-wrap">${esc(c.keyman)}</div>` : '<div class="muted">만난 담당자 이름·직함·직통번호를 적어 두면 다음 통화 때 바로 찾을 수 있습니다.</div>'}</div>
+    ${insightCard(c)}
+    <div class="card"><h3>기록<span class="cnt">${acts.length ? `${acts.length}건 · 여러 번 추가 가능` : ''}</span></h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다. 통화·방문·미팅을 할 때마다 [＋ 통화·활동 기록]으로 계속 쌓으면 됩니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
     <div class="card"><h3>회사 정보<button class="btn sm sec right" id="edit">수정</button></h3><div class="kv">
       ${[['DART 대조', c.dart_check], ['대표자', c.ceo], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
@@ -401,7 +405,46 @@ async function renderCompany(id) {
   $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
   $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
   $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); rerender(); } }));
+  $$('[data-editact]').forEach((b) => (b.onclick = () => openActivity(id, { edit: acts.find((a) => a.id === +b.dataset.editact) })));
+  $$('[data-editdeal]').forEach((b) => (b.onclick = () => openDeal(id, c.stage, deals.find((d) => d.id === +b.dataset.editdeal))));
+  $('#keyman').onclick = () => openKeyman(c);
   $$('[data-deldeal]').forEach((b) => (b.onclick = async () => { if (confirm('이 성사 기록을 삭제할까요?')) { must(await sb.from('deals').delete().eq('id', b.dataset.deldeal)); rerender(); } }));
+}
+
+function actSummary(acts) {
+  const n = (f) => acts.filter(f).length;
+  const calls = n((a) => a.kind === '전화'), meets = n((a) => ['방문', '미팅'].includes(a.kind)), reach = n((a) => ['통화완료', '담당자 통화', '미팅 약속', '세미나 참석 확정', '자료 요청'].includes(a.outcome));
+  return `접촉 ${acts.length}회 (전화 ${calls} · 방문/미팅 ${meets} · 연결 ${reach}) · 첫 접촉 ${fmtD(acts[acts.length - 1].occurred_at)}`;
+}
+
+// ───────── 키맨 ─────────
+function openKeyman(c) {
+  openSheet(`<h2>키맨 (법인·자금 담당자)</h2><div class="sub">${esc(c.name)}</div>
+    <textarea id="km" style="min-height:120px" placeholder="예)&#10;김OO 재무팀장 02-000-0000 (자금 운용 결정권)&#10;이OO 대리 010-0000-0000 (실무, 이메일 자료 요청)">${esc(c.keyman || '')}</textarea>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    $('#save', p).onclick = async () => {
+      must(await sb.from('companies').update({ keyman: $('#km', p).value.trim() || null }).eq('id', c.id));
+      toast('저장했습니다'); closeSheet(); rerender();
+    };
+  });
+}
+
+// ───────── 만남 준비 (신규사업·대화 주제) ─────────
+const cleanName = (n) => String(n || '').replace(/\(주\)|㈜|주식회사|\(유\)|유한회사/g, '').trim();
+function insightCard(c) {
+  const ins = c.insight || {};
+  const q = encodeURIComponent(cleanName(c.name));
+  const news = (ins.news || []).map((x) => `<li>${esc(x.t)}<div class="muted">${esc(x.src || '')}</div></li>`).join('');
+  const topics = (ins.topics || []).map((x) => `<li><b>${esc(x.h)}</b> ${esc(x.t)}</li>`).join('');
+  return `<div class="card insight"><h3>만남 준비 · 자금담당자 대화 주제</h3>
+    ${ins.biz ? `<div class="ins-h">주요 사업</div><div class="ins-b">${esc(ins.biz)}</div>` : ''}
+    <div class="ins-h">신규사업·투자 동향 <span class="muted">(DART 공시 원문 발췌)</span></div>
+    ${news ? `<ul class="ins-l">${news}</ul>` : `<div class="muted">${esc(ins.none || '공시 자료에서 신규사업 관련 내용을 찾지 못했습니다. 아래 뉴스 검색으로 최근 소식을 확인하고, 만나서 "요즘 새로 준비하시는 사업이 있으신지" 여쭤보세요.')}</div>`}
+    ${topics ? `<div class="ins-h">대화 주제</div><ol class="ins-l">${topics}</ol>` : '<div class="muted">대화 주제 자료가 아직 없습니다.</div>'}
+    <div class="btns"><a class="btn sec sm" href="https://search.naver.com/search.naver?where=news&sort=1&query=${q}" target="_blank" rel="noopener">최신 뉴스 검색</a>
+      <a class="btn sec sm" href="https://search.naver.com/search.naver?where=news&sort=1&query=${q}+${encodeURIComponent('신사업 OR 투자 OR 신설')}" target="_blank" rel="noopener">신사업 뉴스</a>
+      ${c.dart_url ? `<a class="btn sec sm" href="${esc(c.dart_url)}" target="_blank" rel="noopener">공시 원문</a>` : ''}</div>
+    ${ins.asof ? `<div class="muted" style="margin-top:6px">${esc(ins.asof)}</div>` : ''}</div>`;
 }
 
 // 다음 연락 입력 블록 (활동 기록·예약 공용)
@@ -428,9 +471,10 @@ function readNext(p) {
 
 // ───────── 통화·활동 기록 ─────────
 async function openActivity(companyId, preset = {}) {
+  if (preset.edit) return openActivityEdit(companyId, preset.edit);
   const c = must(await sb.from('companies').select('id,name,stage,assignee').eq('id', companyId).single());
   const at = preset.occurred_at ? new Date(preset.occurred_at) : new Date();
-  openSheet(`<h2>통화·활동 기록</h2><div class="sub">${esc(c.name)}</div>
+  openSheet(`<h2>통화·활동 기록</h2><div class="sub">${esc(c.name)} · 통화·방문할 때마다 새로 추가하세요</div>
     <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
     <label>유형</label>${chips('kind', KINDS, preset.kind || '전화')}
     <label>결과</label>${chips('out', OUTCOMES, '')}
@@ -467,6 +511,31 @@ async function openActivity(companyId, preset = {}) {
   });
 }
 
+// 기존 기록 수정 + 내용 덧붙이기
+function openActivityEdit(companyId, a) {
+  const at = new Date(a.occurred_at);
+  openSheet(`<h2>기록 수정·추가</h2><div class="sub">${fmtDT(a.occurred_at)} 기록 ${memberBadge(a.user_id)}</div>
+    <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
+    <label>유형</label>${chips('kind', KINDS, a.kind)}
+    <label>결과</label>${chips('out', OUTCOMES, a.outcome || '')}
+    <label>통화 상대</label><input id="cp" value="${esc(a.contact_person || '')}" placeholder="예: 김OO 재무팀장">
+    <label>내용 (직접 고칠 수 있습니다)</label><textarea id="sm">${esc(a.summary || '')}</textarea>
+    <label>덧붙일 내용 (저장하면 오늘 날짜와 함께 아래에 추가)</label><textarea id="ad2" style="min-height:70px" placeholder="예: 오후에 재무팀장이 회신 — 다음 주 미팅 가능"></textarea>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    $('#save', p).onclick = async () => {
+      const add = $('#ad2', p).value.trim();
+      let summary = $('#sm', p).value.trim();
+      if (add) summary = (summary ? summary + '\n' : '') + `[${fmtDT(new Date())} 추가] ${add}`;
+      must(await sb.from('activities').update({
+        kind: chipVal(p, 'kind') || a.kind, outcome: chipVal(p, 'out') || null,
+        occurred_at: new Date(`${$('#ad', p).value}T${$('#at', p).value || '00:00'}`).toISOString(),
+        contact_person: $('#cp', p).value.trim() || null, summary: summary || null,
+      }).eq('id', a.id));
+      toast('수정했습니다'); closeSheet(); rerender();
+    };
+  });
+}
+
 // ───────── 다음 연락 예약 ─────────
 function openFollowup(companyId, fu = null, owner = null) {
   openSheet(`<h2>${fu ? '연락 예약 변경' : '다음 연락 예약'}</h2>${nextBlock(fu?.due_at, fu ? fu.owner : owner, fu?.note || '', false)}
@@ -483,24 +552,28 @@ function openFollowup(companyId, fu = null, owner = null) {
 }
 
 // ───────── 성사 기록 ─────────
-function openDeal(companyId, stage) {
-  openSheet(`<h2>성사 기록</h2>
-    <label>구분</label>${chips('dk', DEAL_KINDS, '계좌개설')}
-    <label>상품</label>${chips('pr', PRODUCTS, [], true)}<input id="pr2" placeholder="상품명 직접 입력 (예: 국고채 3년물)" style="margin-top:8px">
-    <div class="two"><div><label>금액 (만원)</label><input id="am" type="number" inputmode="numeric" placeholder="예: 50000 = 5억"></div><div><label>일자</label><input id="dd" type="date" value="${ymd(new Date())}"></div></div>
-    <div id="amv" class="muted"></div>
-    <label>만기일 (있으면 — 만기 7일 전·전날 알림)</label><input id="mt" type="date">
-    <label>메모</label><textarea id="mm" style="min-height:64px" placeholder="계좌번호·주민번호 등 개인정보는 적지 마세요"></textarea>
+function openDeal(companyId, stage, ed = null) {
+  const ps = String(ed?.product || '').split(', ').filter(Boolean);
+  const known = ps.filter((x) => PRODUCTS.includes(x)), extra0 = ps.filter((x) => !PRODUCTS.includes(x)).join(', ');
+  openSheet(`<h2>${ed ? '성사 기록 수정' : '성사 기록'}</h2>
+    <label>구분</label>${chips('dk', DEAL_KINDS, ed?.kind || '계좌개설')}
+    <label>상품</label>${chips('pr', PRODUCTS, known, true)}<input id="pr2" placeholder="상품명 직접 입력 (예: 국고채 3년물)" style="margin-top:8px" value="${esc(extra0)}">
+    <div class="two"><div><label>금액 (만원)</label><input id="am" type="number" inputmode="numeric" placeholder="예: 50000 = 5억" value="${ed?.amount ?? ''}"></div><div><label>일자</label><input id="dd" type="date" value="${ed?.closed_on || ymd(new Date())}"></div></div>
+    <div id="amv" class="muted">${ed?.amount ? man(ed.amount) : ''}</div>
+    <label>만기일 (있으면 — 만기 7일 전·전날 알림)</label><input id="mt" type="date" value="${ed?.maturity_on || ''}">
+    <label>메모</label><textarea id="mm" style="min-height:64px" placeholder="계좌번호·주민번호 등 개인정보는 적지 마세요">${esc(ed?.memo || '')}</textarea>
     <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn ok" id="save">저장</button></div>`, (p) => {
     $('#am', p).oninput = (e) => ($('#amv', p).textContent = man(e.target.value));
     $('#save', p).onclick = async () => {
       const kind = chipVal(p, 'dk') || '기타';
       const prods = chipVal(p, 'pr'), extra = $('#pr2', p).value.trim();
-      must(await sb.from('deals').insert({
-        company_id: companyId, kind, product: [...prods, extra].filter(Boolean).join(', ') || null,
+      const row = {
+        kind, product: [...prods, extra].filter(Boolean).join(', ') || null,
         amount: $('#am', p).value ? +$('#am', p).value : null, closed_on: $('#dd', p).value, maturity_on: $('#mt', p).value || null,
         memo: $('#mm', p).value.trim() || null,
-      }));
+      };
+      if (ed) { must(await sb.from('deals').update(row).eq('id', ed.id)); toast('수정했습니다'); closeSheet(); rerender(); return; }
+      must(await sb.from('deals').insert({ company_id: companyId, ...row }));
       const target = kind === '계좌개설' ? '계좌개설' : kind === '기타' ? null : '상품가입';
       if (target && STAGES.indexOf(stage) < STAGES.indexOf(target) || ['보류', '거절'].includes(stage) && target)
         must(await sb.from('companies').update({ stage: target }).eq('id', companyId));
@@ -570,11 +643,59 @@ async function renderPlan() {
 }
 
 // ───────── 성과 ─────────
+async function fetchAssigned() {
+  const out = [];
+  for (let i = 0; ; i += 1000) {
+    const d = must(await sb.from('companies').select('id,name,assignee,stage,last_contact_at,next_at').not('assignee', 'is', null).order('id').range(i, i + 999));
+    out.push(...d); if (d.length < 1000) break;
+  }
+  return out;
+}
+function dashCard(m, d) {
+  const now = new Date(), ym = ymd(now).slice(0, 7), monday = addDays(sod(), -((now.getDay() + 6) % 7));
+  const cos = d.cos.filter((c) => c.assignee === m.user_id);
+  const acts = d.acts.filter((a) => a.user_id === m.user_id);
+  const wk = acts.filter((a) => new Date(a.occurred_at) >= monday), mo = acts.filter((a) => ymd(new Date(a.occurred_at)).startsWith(ym));
+  const calls = mo.filter((a) => a.kind === '전화'), reached = calls.filter((a) => ['통화완료', '담당자 통화', '미팅 약속', '세미나 참석 확정', '자료 요청'].includes(a.outcome));
+  const meets = mo.filter((a) => a.outcome === '미팅 약속' || ['방문', '미팅'].includes(a.kind));
+  const fu = d.fus.filter((f) => f.owner === m.user_id), over = fu.filter((f) => dayDiff(f.due_at) < 0).length, today = fu.filter((f) => dayDiff(f.due_at) === 0).length;
+  const dl = d.deals.filter((x) => x.user_id === m.user_id), dlm = dl.filter((x) => x.closed_on.startsWith(ym));
+  const k = (arr, kind) => arr.filter((x) => x.kind === kind).length, amt = (arr) => arr.reduce((a, x) => a + (+x.amount || 0), 0);
+  const sc = Object.fromEntries(STAGES.map((s) => [s, cos.filter((c) => c.stage === s).length])), tot = cos.length || 1;
+  const days = [...Array(7)].map((_, i) => { const day = addDays(sod(), i - 6); return { day, n: acts.filter((a) => sod(new Date(a.occurred_at)).getTime() === day.getTime()).length }; });
+  const mx = Math.max(1, ...days.map((x) => x.n));
+  const warm = ['관심', '세미나초대', '세미나참석', '계좌개설', '상품가입', '관리중'];
+  const stale = cos.filter((c) => warm.includes(c.stage) && !c.next_at && (!c.last_contact_at || dayDiff(c.last_contact_at) <= -21))
+    .sort((a, b) => (a.last_contact_at || '') < (b.last_contact_at || '') ? -1 : 1).slice(0, 5);
+  return `<div class="card dash-m"><h3>${memberBadge(m.user_id)} ${esc(m.name)}<span class="cnt">담당 ${cos.length.toLocaleString()}개사</span></h3>
+    <div class="stats">
+      <div class="stat"><b class="${over ? 'due-over' : ''}">${today}${over ? `<small>+${over}</small>` : ''}</b><span>오늘 연락${over ? ' (+지남)' : ''}</span></div>
+      <div class="stat"><b>${wk.length}</b><span>이번 주 활동</span></div>
+      <div class="stat"><b>${mo.length}</b><span>이번 달 활동</span></div>
+      <div class="stat"><b>${calls.length ? Math.round(reached.length / calls.length * 100) + '%' : '-'}</b><span>통화 연결률(월)</span></div>
+      <div class="stat"><b>${meets.length}</b><span>미팅(월)</span></div>
+      <div class="stat"><b>${k(dlm, '계좌개설')}/${k(dlm, '상품가입')}</b><span>계좌/상품(월)</span></div>
+    </div>
+    <div class="muted" style="margin:8px 0 2px">누적 계좌 ${k(dl, '계좌개설')} · 상품 ${k(dl, '상품가입')} · 금액 ${man(amt(dl)) || '0원'} (이번 달 ${man(amt(dlm)) || '0원'})</div>
+    <div class="ins-h">최근 7일 활동</div>
+    <div class="spark">${days.map((x) => `<div><span style="height:${Math.round(x.n / mx * 100)}%"></span><b>${x.n || ''}</b><i>${DOW[x.day.getDay()]}</i></div>`).join('')}</div>
+    <div class="ins-h">담당 기업 단계</div>
+    <div class="bars">${STAGES.filter((s) => sc[s]).map((s) => `<div class="bar"><span>${s}</span><span class="track"><span class="fill" style="display:block;width:${Math.max(sc[s] / tot * 100, 1.5)}%"></span></span><span class="muted" style="text-align:right">${sc[s].toLocaleString()}</span></div>`).join('') || '<div class="muted">담당 기업이 없습니다. 기업 탭에서 [담당 일괄지정]을 해 주세요.</div>'}</div>
+    ${stale.length ? `<div class="ins-h">챙겨야 할 곳 <span class="muted">(관심 이상·3주 이상 연락 없음·예약 없음)</span></div>${stale.map((c) => `<a class="list-row" href="#/c/${c.id}"><div class="t">${esc(c.name)} ${stageBadge(c.stage)}</div><div class="d">${c.last_contact_at ? '마지막 접촉 ' + fmtD(c.last_contact_at) + ' (' + rel(c.last_contact_at) + ')' : '접촉 기록 없음'}</div></a>`).join('')}` : ''}
+  </div>`;
+}
 async function renderDeals() {
   const my = S.rid;
-  setTitle('성과');
-  const deals = must(await sb.from('deals').select('*,companies(id,name)').order('closed_on', { ascending: false }).limit(1000));
-  const now = new Date(), ym = ymd(now).slice(0, 7);
+  setTitle('대시보드');
+  const now = new Date(), since = new Date(Math.min(addDays(sod(), -35).getTime(), new Date(now.getFullYear(), now.getMonth(), 1).getTime()));
+  const [deals, acts, fus, cos] = await Promise.all([
+    sb.from('deals').select('*,companies(id,name)').order('closed_on', { ascending: false }).limit(1000).then(must),
+    sb.from('activities').select('user_id,kind,outcome,occurred_at').gte('occurred_at', since.toISOString()).limit(5000).then(must),
+    sb.from('followups').select('owner,due_at').eq('done', false).then(must),
+    fetchAssigned(),
+  ]);
+  const dash = S.members.map((m) => dashCard(m, { deals, acts, fus, cos })).join('');
+  const ym = ymd(now).slice(0, 7);
   const sum = (arr, k) => arr.filter((d) => d.kind === k);
   const month = deals.filter((d) => d.closed_on.startsWith(ym));
   const byMember = S.members.map((m) => {
@@ -585,7 +706,7 @@ async function renderDeals() {
   const mats = deals.filter((d) => d.maturity_on && dayDiff(d.maturity_on) >= 0 && dayDiff(d.maturity_on) <= 60).sort((a, b) => (a.maturity_on < b.maturity_on ? -1 : 1));
   const list = deals.filter((d) => !S.dealKind || d.kind === S.dealKind);
   if (my !== S.rid) return;
-  view().innerHTML = `<div class="card"><h3>누적 성과</h3><div class="stats">
+  view().innerHTML = `<div class="dash">${dash}</div><div class="card"><h3>팀 전체 성과 (누적)</h3><div class="stats">
       <div class="stat"><b>${sum(deals, '계좌개설').length}</b><span>계좌개설</span></div>
       <div class="stat"><b>${sum(deals, '상품가입').length}</b><span>상품가입</span></div>
       <div class="stat"><b style="font-size:15px">${man(amt(deals)) || '0원'}</b><span>누적 금액</span></div></div>
