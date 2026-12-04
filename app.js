@@ -43,7 +43,7 @@ const man = (v) => {
 };
 const stageBadge = (s) => `<span class="badge s${Math.max(0, STAGES.indexOf(s))}">${esc(s)}</span>`;
 const gradeBadge = (g) => (g ? `<span class="badge g-${esc(g)}">${esc(g)}</span>` : '');
-const acctBadge = (a) => (a && a.startsWith('계좌없음') ? `<span class="badge acct">${esc(a)}</span>` : '');
+const acctBadge = (a) => (!a ? '' : a.startsWith('계좌없음') ? `<span class="badge acct">${esc(a)}</span>` : a === '계좌보유' ? `<span class="badge acct-y">계좌보유</span>` : '');
 const memberName = (id) => S.mm[id]?.name || '';
 const memberBadge = (id) => (id && S.mm[id] ? `<span class="badge mb${S.mm[id].idx}">${esc(S.mm[id].name)}</span>` : '');
 const other = () => S.members.find((m) => m.user_id !== S.me?.user_id);
@@ -260,6 +260,7 @@ function applyFilters(q) {
   if (L.grade) q = q.eq('grade', L.grade);
   if (L.acct === 'none') q = q.like('account_status', '계좌없음%');
   if (L.acct === 'check') q = q.eq('account_status', '대조필요');
+  if (L.acct === 'have') q = q.eq('account_status', '계좌보유');
   if (L.owner === 'me') q = q.eq('assignee', S.me.user_id);
   if (L.owner === 'pt') q = q.eq('assignee', other()?.user_id || '00000000-0000-0000-0000-000000000000');
   if (L.owner === 'none') q = q.is('assignee', null);
@@ -301,7 +302,7 @@ async function renderList() {
       <select data-f="region"><option value="">지역 전체</option>${regions.map((r) => `<option${L.region === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
       <select data-f="district"><option value="">구·군 전체</option>${dists.map((d) => `<option value="${esc(d.district)}"${L.district === d.district ? ' selected' : ''}>${esc(d.district)}${L.region ? '' : ' (' + esc(d.region) + ')'} ${d.n}</option>`).join('')}</select>
       <select data-f="grade"><option value="">등급 전체</option>${['A', 'B', 'C'].map((g) => `<option${L.grade === g ? ' selected' : ''}>${g}</option>`).join('')}</select>
-      <select data-f="acct"><option value="">계좌 전체</option><option value="none"${L.acct === 'none' ? ' selected' : ''}>계좌없음만</option><option value="check"${L.acct === 'check' ? ' selected' : ''}>대조필요만</option></select>
+      <select data-f="acct"><option value="">계좌 전체</option><option value="none"${L.acct === 'none' ? ' selected' : ''}>계좌없음만</option><option value="have"${L.acct === 'have' ? ' selected' : ''}>계좌보유만</option></select>
       <select data-f="sort"><option value="cash"${L.sort === 'cash' ? ' selected' : ''}>현금성자산 큰 순</option><option value="retained"${L.sort === 'retained' ? ' selected' : ''}>잉여금 큰 순</option><option value="next"${L.sort === 'next' ? ' selected' : ''}>다음 연락 빠른 순</option><option value="last"${L.sort === 'last' ? ' selected' : ''}>최근 접촉 순</option><option value="name"${L.sort === 'name' ? ' selected' : ''}>회사명 순</option></select>
       <button class="btn sec" id="reset" type="button">필터 초기화</button>
     </div></div>

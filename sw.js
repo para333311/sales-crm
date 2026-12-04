@@ -1,5 +1,5 @@
 // 영업노트 서비스워커: 앱 화면 캐시 + 푸시 알림
-const CACHE = 'yn-v2';
+const CACHE = 'yn-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'vendor/supabase.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {

@@ -58,6 +58,7 @@ main{padding:12px 12px calc(84px + var(--safe-b));max-width:760px;margin:0 auto}
 .s3{background:#f2e8fd;color:#6b2fb3}.s4{background:#efe3fd;color:#5a1fa3}.s5{background:#dff3e8;color:#1e7d4f}
 .s6{background:#c9ecd8;color:#145c39}.s7{background:#d8f0ef;color:#0f6461}.s8{background:#fff3d6;color:#8a5a00}.s9{background:#fde4e2;color:#a3261b}
 .acct{background:#fff0e6;color:#b44d0e}
+.acct-y{background:#e6f4ea;color:#1e7a3c}
 .mb0{background:#e3ecfb;color:var(--m0)}.mb1{background:#fdeadf;color:var(--m1)}
 .due-over{color:var(--warn);font-weight:700}
 .due-today{color:var(--acc);font-weight:700}
