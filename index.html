@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header id="top"><div class="top-title" id="title">영업노트</div><div id="top-right"></div></header>
+<header id="top"><div class="top-title" id="title">영업노트</div><div class="top-r"><div id="top-right"></div><button id="reload" type="button" aria-label="새로고침" title="새로고침">↻</button></div></header>
 <main id="view"><div class="empty">불러오는 중…</div></main>
 <nav id="tabs" hidden>
   <a href="#/today" data-tab="today"><span class="ico">◉</span>오늘</a>
@@ -28,5 +28,6 @@
 <div id="toast"></div>
 <script src="vendor/supabase.js"></script>
 <script type="module" src="app.js"></script>
+<script>document.getElementById('reload').onclick=()=>location.reload();</script>
 </body>
 </html>
