@@ -239,3 +239,6 @@ alter table public.companies
   add column if not exists liq_fin numeric,
   add column if not exists pot_reg text,
   add column if not exists fin_hist text;
+
+-- DART 공시 대조 결과 (2026-12 추가)
+alter table public.companies add column if not exists dart_check text;

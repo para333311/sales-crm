@@ -378,13 +378,13 @@ async function renderCompany(id) {
     <div class="card"><h3>기록</h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
     <div class="card"><h3>회사 정보<button class="btn sm sec right" id="edit">수정</button></h3><div class="kv">
-      ${[['대표자', c.ceo], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
+      ${[['DART 대조', c.dart_check], ['대표자', c.ceo], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
         ['종업원수', c.employees != null ? c.employees.toLocaleString() + '명' : ''], ['신용등급', c.credit],
         ['잠재고객 등록', c.pot_reg === 'Y' ? '당사 시스템에 이미 등록됨' : ''], ['주소', c.address ? `<a href="https://map.kakao.com/link/search/${encodeURIComponent(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ''],
         ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', c.homepage ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage)}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : ''],
         ['현금성자산', c.cash != null ? eok(c.cash) : ''], ['유동성금융자산', c.liq_fin != null ? eok(c.liq_fin) : ''], ['미처분잉여금', c.retained != null ? eok(c.retained) : ''], ['자산총계', c.assets != null ? eok(c.assets) : ''],
         ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['실적 추이', c.fin_hist], ['최대주주', c.major_holder], ['투자상품', c.products],
-        ['증권사거래', c.brokers], ['결산', c.report || (c.fiscal ? c.fiscal + ' 기준' : '')], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">감사보고서 원문</a>` : '']]
+        ['증권사거래', c.brokers], ['결산', c.report || (c.fiscal ? c.fiscal + ' 기준' : '')], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
         .filter(([, v]) => v).map(([k, v]) => `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
     </div><div class="btns"><button class="btn warn sm" id="delc">기업 삭제</button></div></div>`;
 
