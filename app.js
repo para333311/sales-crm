@@ -633,6 +633,8 @@ function openCompanyEdit(c) {
   const F = [['name', '회사명 *'], ['ceo', '대표자'], ['phone', '대표번호'], ['direct_phone', '직통번호'], ['address', '주소'], ['industry', '업종'], ['biz_no', '사업자번호'], ['homepage', '홈페이지'], ['cash', '현금성자산(억)'], ['retained', '미처분잉여금(억)']];
   openSheet(`<h2>${c ? '회사 정보 수정' : '기업 직접 추가'}</h2><div class="sub">${c ? '' : '현장에서 찾은 회사를 바로 등록합니다.'}</div>
     ${F.map(([k, l]) => `<label>${l}</label><input data-k="${k}" value="${esc(c?.[k] ?? '')}"${['cash', 'retained'].includes(k) ? ' type="number" step="0.1" inputmode="decimal"' : ''}${k === 'phone' || k === 'direct_phone' ? ' type="tel"' : ''}>`).join('')}
+    <label>계좌 여부</label><select data-k="account_status">${['', '계좌없음', '계좌없음(추정)', '대조필요', '계좌보유', ...(c?.account_status && !['계좌없음', '계좌없음(추정)', '대조필요', '계좌보유'].includes(c.account_status) ? [c.account_status] : [])]
+      .map((v) => `<option value="${esc(v)}"${(c?.account_status || '') === v ? ' selected' : ''}>${esc(v || '미확인')}</option>`).join('')}</select>
     ${c ? '' : `<label>메모</label><textarea data-k="memo"></textarea>`}
     <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
     $('#save', p).onclick = async () => {
@@ -786,7 +788,7 @@ async function renderSettings() {
       ${!pushOK ? `<div class="note">${isIOS && !standalone ? '아이폰은 Safari 공유 버튼 → <b>홈 화면에 추가</b>로 설치한 뒤, 설치된 앱에서 알림을 켤 수 있습니다.' : '이 브라우저는 푸시 알림을 지원하지 않습니다. 휴대폰 Chrome(안드로이드)이나 홈 화면에 추가한 아이폰 앱에서 켜 주세요.'}</div>`
         : `<div class="muted">상태: <b>${thisSub && Notification.permission === 'granted' ? '이 기기 알림 켜짐 ✅' : '이 기기 알림 꺼짐'}</b> · 등록 기기 ${subs.length}대</div>
            <div class="btns"><button class="btn" id="pon">${thisSub ? '알림 다시 등록' : '이 기기 알림 켜기'}</button>${thisSub ? '<button class="btn sec" id="ptest">테스트 알림</button><button class="btn sec" id="poff">끄기</button>' : ''}</div>`}
-      <p class="muted">매일 <b>18시</b>에 내일 연락할 곳, <b>8시 30분</b>에 오늘 연락할 곳과 만기 예정을 알려 드립니다. (발송 서버 사정으로 최대 30분가량 늦을 수 있습니다)</p></div>
+      <p class="muted">매일 <b>18시</b>에 내일 연락할 곳,<br><b>8시 30분</b>에 오늘 연락할 곳과 만기 예정을 알려 드립니다.<br>매주 <b>월요일 8시 30분</b>에는 계좌 여부 업데이트 알림을 함께 보냅니다.<br>(발송 서버 사정으로 최대 30분가량 늦을 수 있습니다)</p></div>
     <div class="card"><h3>데이터 가져오기</h3>
       <div class="muted">타겟리스트 엑셀(.xlsx)을 고르면 기업이 등록됩니다. 여러 파일을 한 번에 골라도 되고, 같은 사업자번호는 하나로 합쳐집니다. 다시 가져와도 단계·담당·기록은 그대로 유지됩니다.</div>
       <input type="file" id="xf" accept=".xlsx,.xls,.csv" multiple style="margin-top:10px"><div class="progress" hidden id="pg"><div></div></div><div id="pgt" class="muted" style="margin-top:6px"></div></div>

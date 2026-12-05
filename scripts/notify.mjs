@@ -28,9 +28,26 @@ const subs = must(await sb.from('push_subs').select('*'));
 const out = Object.fromEntries(members.map((m) => [m.user_id, []]));
 const forOwner = (owner, msg) => (owner && out[owner] ? [owner] : members.map((m) => m.user_id)).forEach((u) => out[u].push(msg));
 
+// 매주 월요일 아침: 회사 계좌 여부 업데이트 알림 (MODE=weekly 로 단독 테스트 가능)
+const weekly = mode === 'weekly' || (mode === 'morning' && kstNow.getUTCDay() === 1);
+if (weekly) {
+  const cos = [];
+  for (let i = 0; ; i += 1000) {
+    const d = must(await sb.from('companies').select('assignee,account_status').in('stage', ['계좌개설', '상품가입', '관리중']).range(i, i + 999));
+    cos.push(...d); if (d.length < 1000) break;
+  }
+  const stale = {};
+  cos.filter((c) => c.account_status !== '계좌보유').forEach((c) => (c.assignee && out[c.assignee] ? [c.assignee] : members.map((m) => m.user_id)).forEach((u) => (stale[u] = (stale[u] || 0) + 1)));
+  members.forEach((m) => out[m.user_id].push({
+    title: '계좌 여부 업데이트',
+    body: '이번 주 회사 계좌 여부를 최신으로 바꿔 주세요.' + (stale[m.user_id] ? `\n계좌개설 이후 단계인데 '계좌보유'가 아닌 곳 ${stale[m.user_id]}곳` : ''),
+    url: './#/list', tag: 'acct-weekly',
+  }));
+}
+
 if (mode === 'test') {
   members.forEach((m) => out[m.user_id].push({ title: '영업노트 알림 테스트', body: `${m.name}님, 알림 발송 서버가 정상입니다.` }));
-} else {
+} else if (mode !== 'weekly') {
   const off = mode === 'evening' ? 1 : 0;
   const fus = must(await sb.from('followups').select('due_at,note,owner,companies(name)').eq('done', false)
     .gte('due_at', dayStart(off).toISOString()).lt('due_at', dayStart(off + 1).toISOString()).order('due_at'));
@@ -50,6 +67,8 @@ if (mode === 'test') {
   }
 }
 
+// DRY=1 이면 실제 발송 없이 보낼 내용만 출력 (점검용)
+if (process.env.DRY) { for (const m of members) console.log(m.name, JSON.stringify(out[m.user_id])); console.log('등록 기기', subs.length, '대'); process.exit(0); }
 let sent = 0, gone = 0;
 for (const s of subs) {
   for (const msg of out[s.user_id] || []) {

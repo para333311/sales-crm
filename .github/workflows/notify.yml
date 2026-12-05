@@ -2,11 +2,11 @@ name: 알림 발송
 on:
   schedule:
     - cron: '0 9 * * *'    # 매일 18:00 (한국시간) — 내일 연락할 곳
-    - cron: '30 23 * * *'  # 매일 08:30 (한국시간) — 오늘 연락할 곳·만기
+    - cron: '30 23 * * *'  # 매일 08:30 (한국시간) — 오늘 연락할 곳·만기 (월요일은 계좌 여부 업데이트 알림 추가)
   workflow_dispatch:
     inputs:
       mode:
-        description: 'test(테스트) / evening(내일 일정) / morning(오늘 일정)'
+        description: 'test(테스트) / evening(내일 일정) / morning(오늘 일정) / weekly(계좌 여부 업데이트)'
         default: test
 permissions:
   contents: read
