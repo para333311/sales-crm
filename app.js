@@ -62,6 +62,18 @@ function setTitle(t, right = '') { $('#title').textContent = t; $('#top-right').
 const view = () => $('#view');
 
 // ───────── 시트(입력창) ─────────
+// 새 버전이 올라오면 알아서 최신으로 교체 (입력 창이 열려 있으면 닫힐 때까지 대기)
+function autoUpdate() {
+  const sw = navigator.serviceWorker; let had = !!sw.controller, pending = false;
+  const apply = () => { if (document.querySelector('.sheet-panel')) { pending = true; return; } location.reload(); };
+  sw.addEventListener('controllerchange', () => { if (had) apply(); had = true; });
+  sw.register('sw.js').then((reg) => {
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 5 * 60 * 1000);
+    setInterval(() => { if (pending && !document.querySelector('.sheet-panel')) location.reload(); }, 3000);
+  }).catch(() => {});
+}
 function openSheet(html, onMount) {
   const el = $('#sheet');
   el.innerHTML = `<div class="sheet-bg" data-close></div><div class="sheet-panel">${html}</div>`;
@@ -179,7 +191,7 @@ async function boot(session) {
     return;
   }
   $('#tabs').hidden = false;
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) autoUpdate();
   route();
 }
 let _uid;
