@@ -1,4 +1,5 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { renderJournal } from './journal.js';
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
@@ -134,6 +135,7 @@ async function route() {
     else if (name === 'plan') await renderPlan();
     else if (name === 'deals') await renderDeals();
     else if (name === 'settings') await renderSettings();
+    else if (name === 'journal') await renderJournal(jctx());
     else await renderToday();
   } catch (err) { console.error(err); view().innerHTML = `<div class="empty">불러오지 못했습니다. 네트워크를 확인해 주세요.<br><small>${esc(err.message || err)}</small></div>`; }
 }
@@ -788,6 +790,7 @@ async function renderSettings() {
     <div class="card"><h3>데이터 가져오기</h3>
       <div class="muted">타겟리스트 엑셀(.xlsx)을 고르면 기업이 등록됩니다. 여러 파일을 한 번에 골라도 되고, 같은 사업자번호는 하나로 합쳐집니다. 다시 가져와도 단계·담당·기록은 그대로 유지됩니다.</div>
       <input type="file" id="xf" accept=".xlsx,.xls,.csv" multiple style="margin-top:10px"><div class="progress" hidden id="pg"><div></div></div><div id="pgt" class="muted" style="margin-top:6px"></div></div>
+    <div class="card"><h3>영업일지·일괄 다운로드</h3><div class="muted">기간별로 내가 입력한 활동·성사·일정을 정리해 일지로 만들고,<br>메일로 보내거나 엑셀 한 파일로 받습니다.</div><div class="btns"><a class="btn" href="#/journal">영업일지 열기</a></div></div>
     <div class="card"><h3>내보내기 (백업)</h3><div class="btns"><button class="btn sec" data-exp="companies">기업</button><button class="btn sec" data-exp="activities">활동 기록</button><button class="btn sec" data-exp="deals">성사 기록</button></div>
       <div class="muted" style="margin-top:6px">엑셀에서 열리는 CSV 파일로 저장됩니다.</div></div>
     <div class="card"><div class="btns"><button class="btn warn" id="lo">로그아웃</button></div></div>`;
@@ -852,7 +855,7 @@ async function importFiles(files) {
   const set = (r, t) => { $('#pg div').style.width = Math.round(r * 100) + '%'; pgt.textContent = t; };
   try {
     set(0.02, '엑셀 읽는 중…');
-    const XLSX = window.XLSX || await new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/xlsx.full.min.js'; sc.onload = () => ok(window.XLSX); sc.onerror = no; document.head.appendChild(sc); });
+    const XLSX = await loadXLSX();
     const map = new Map();
     for (const f of files) {
       const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
@@ -900,6 +903,15 @@ async function importFiles(files) {
     toast('가져오기 완료');
   } catch (err) { console.error(err); set(0, '가져오기 실패: ' + (err.message || err)); }
 }
+
+// ───────── 엑셀 라이브러리 (필요할 때만 불러옴) ─────────
+let _xlsx;
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return (_xlsx ||= new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/xlsx.full.min.js'; sc.onload = () => ok(window.XLSX); sc.onerror = () => { _xlsx = null; no(new Error('엑셀 도구를 불러오지 못했습니다')); }; document.head.appendChild(sc); }));
+}
+// 영업일지 화면(journal.js)에 넘기는 도구 모음
+const jctx = () => ({ sb, S, $, $$, esc, must, chips, chipVal, setTitle, view, toast, openSheet, closeSheet, ymd, loadXLSX });
 
 // ───────── CSV 내보내기 ─────────
 async function fetchAll(table, cols, order) {
