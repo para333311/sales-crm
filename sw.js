@@ -1,15 +1,15 @@
 // 영업노트 서비스워커: 앱 화면 캐시 + 푸시 알림
-const CACHE = 'yn-v6';
+const CACHE = 'yn-v7';
 const SHELL = ['./', 'index.html', 'app.js', 'style.css', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png', 'vendor/supabase.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {})); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
-// 같은 사이트 파일은 네트워크 우선(항상 최신), 오프라인이면 캐시
+// 같은 사이트 파일은 네트워크 우선(브라우저 HTTP 캐시도 건너뛰고 항상 최신), 오프라인이면 캐시
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  e.respondWith(fetch(e.request).then((r) => { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); return r; })
+  e.respondWith(fetch(e.request.url, { cache: 'no-cache' }).then((r) => { const c = r.clone(); caches.open(CACHE).then((x) => x.put(e.request, c)); return r; })
     .catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
 });
 self.addEventListener('push', (e) => {
