@@ -387,9 +387,9 @@ async function renderCompany(id) {
         ['잠재고객 등록', c.pot_reg === 'Y' ? '당사 시스템에 이미 등록됨' : ''], ['주소', c.address ? `<a href="https://map.kakao.com/link/search/${encodeURIComponent(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ''],
         ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', c.homepage ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage)}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : ''],
         ['현금성자산', c.cash != null ? eok(c.cash) : ''], ['유동성금융자산', c.liq_fin != null ? eok(c.liq_fin) : ''], ['미처분잉여금', c.retained != null ? eok(c.retained) : ''], ['자산총계', c.assets != null ? eok(c.assets) : ''],
-        ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['실적 추이', c.fin_hist], ['최대주주', c.major_holder], ['투자상품', c.products],
+        ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['__fin__', finTable(c.fin_hist)], ['최대주주', c.major_holder], ['투자상품', c.products],
         ['증권사거래', c.brokers], ['결산', c.report || (c.fiscal ? c.fiscal + ' 기준' : '')], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
-        .filter(([, v]) => v).map(([k, v]) => `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
+        .filter(([, v]) => v).map(([k, v]) => k === '__fin__' ? v : `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
     </div><div class="btns"><button class="btn warn sm" id="delc">기업 삭제</button></div></div>`;
 
   const upd = async (patch, msg) => { must(await sb.from('companies').update(patch).eq('id', id)); if (msg) toast(msg); };
@@ -433,6 +433,23 @@ function openKeyman(c) {
 const cleanName = (n) => String(n || '').replace(/\(주\)|㈜|주식회사|\(유\)|유한회사/g, '').trim();
 // 쉼표(·대시)마다 줄바꿈 — 숫자 천단위 쉼표(공백 없음)는 그대로
 const brk = (v) => esc(v).replace(/([,，])\s+/g, '$1<br>').replace(/\s+—\s+/g, '<br>— ');
+// 실적 추이: "2025 매출 1,681억 · 영업익 32.8억 / 2024 …" → 연도별 표
+function finTable(h) {
+  if (!h) return '';
+  const num = (x) => (x == null ? null : parseFloat(x.replace(/,/g, '')));
+  const rows = h.split('/').map((p) => {
+    const y = p.match(/(\d{4})/), r = p.match(/매출\s*(-?[\d,.]+)억/), o = p.match(/영업익\s*(-?[\d,.]+)억/);
+    return y ? { y: y[1], r: r && r[1], o: o && o[1] } : null;
+  }).filter(Boolean);
+  if (!rows.length) return `<div class="k">실적 추이</div><div class="v">${esc(h)}</div>`;
+  const body = rows.map((x, i) => {
+    const prev = rows[i + 1], a = num(x.r), b = prev && num(prev.r);
+    const g = a != null && b ? Math.round(((a - b) / Math.abs(b)) * 100) : null;
+    const neg = num(x.o) < 0;
+    return `<tr><td>${x.y}</td><td>${x.r ? esc(x.r) + '억' : '-'}${g != null ? ` <small class="${g < 0 ? 'dn' : 'up'}">${g > 0 ? '+' : ''}${g}%</small>` : ''}</td><td class="${neg ? 'dn' : ''}">${x.o ? esc(num(x.o) === 0 ? x.o.replace('-', '') : x.o) + '억' : '-'}</td></tr>`;
+  }).join('');
+  return `<div class="fin"><div class="k" style="margin-bottom:4px">실적 추이</div><table><thead><tr><th>연도</th><th>매출 (전년비)</th><th>영업이익</th></tr></thead><tbody>${body}</tbody></table></div>`;
+}
 function insightCard(c) {
   const ins = c.insight || {};
   const q = encodeURIComponent(cleanName(c.name));

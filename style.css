@@ -141,3 +141,12 @@ main{padding:12px 12px calc(84px + var(--safe-b));max-width:760px;margin:0 auto}
 .spark b{font-size:11px;color:var(--ink);font-weight:600}
 .spark i{font-style:normal}
 @media (min-width:700px){ .dash{grid-template-columns:1fr 1fr} main{max-width:1000px} }
+/* 실적 추이 표 */
+.fin{grid-column:1/-1;margin:4px 0;font-size:14px}
+.fin .k{color:var(--sub);margin-bottom:4px}
+.fin table{width:100%;border-collapse:collapse}
+.fin th,.fin td{padding:6px 8px;border-bottom:1px solid var(--line,#e5e7eb);text-align:right;white-space:nowrap}
+.fin th:first-child,.fin td:first-child{text-align:left}
+.fin th{font-weight:600;color:var(--sub);font-size:12px}
+.fin small{font-size:12px}
+.fin .up{color:#1a7f37}.fin .dn{color:#c62828}
