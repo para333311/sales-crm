@@ -81,8 +81,8 @@ function openSheet(html, onMount) {
   onMount?.(el.querySelector('.sheet-panel'));
 }
 function closeSheet() { $('#sheet').classList.remove('open'); $('#sheet').innerHTML = ''; document.body.classList.remove('noscroll'); }
-const chips = (name, list, val, multi = false) =>
-  `<div class="chips" data-chips="${name}"${multi ? ' data-multi' : ''}>${list.map((v) => {
+const chips = (name, list, val, multi = false, toggle = false) =>
+  `<div class="chips" data-chips="${name}"${multi ? ' data-multi' : ''}${toggle ? ' data-toggle' : ''}>${list.map((v) => {
     const [label, code] = Array.isArray(v) ? v : [v, v];
     const on = multi ? (val || []).includes(code) : val === code;
     return `<button type="button" class="chip${on ? ' on' : ''}" data-v="${esc(code)}">${esc(label)}</button>`;
@@ -102,7 +102,7 @@ document.addEventListener('click', (e) => {
     const g = chip.parentElement;
     if (g.hasAttribute('data-multi')) chip.classList.toggle('on');
     else { const was = chip.classList.contains('on'); $$('.chip', g).forEach((c) => c.classList.remove('on')); if (!was || !g.hasAttribute('data-toggle')) chip.classList.add('on'); }
-    g.dispatchEvent(new CustomEvent('pick', { detail: chip.dataset.v, bubbles: true }));
+    g.dispatchEvent(new CustomEvent('pick', { detail: chip.classList.contains('on') ? chip.dataset.v : '', bubbles: true }));
   }
   const call = e.target.closest('[data-call]');
   if (call) sessionStorage.setItem('pendingCall', JSON.stringify({ id: +call.dataset.call, t: Date.now() }));
@@ -397,10 +397,10 @@ async function renderCompany(id) {
       ${[['DART 대조', c.dart_check], ['대표자', c.ceo], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
         ['종업원수', c.employees != null ? c.employees.toLocaleString() + '명' : ''], ['신용등급', c.credit],
         ['잠재고객 등록', c.pot_reg === 'Y' ? '당사 시스템에 이미 등록됨' : ''], ['주소', c.address ? `<a href="https://map.kakao.com/link/search/${encodeURIComponent(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ''],
-        ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', c.homepage ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage)}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : ''],
+        ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', !c.homepage ? '' : /^(https?:\/\/)?[\w가-힣-]+(\.[\w가-힣-]+)+(\/\S*)?$/.test(c.homepage.trim()) ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage.trim())}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : c.homepage],
         ['현금성자산', c.cash != null ? eok(c.cash) : ''], ['유동성금융자산', c.liq_fin != null ? eok(c.liq_fin) : ''], ['미처분잉여금', c.retained != null ? eok(c.retained) : ''], ['자산총계', c.assets != null ? eok(c.assets) : ''],
         ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['__fin__', finTable(c.fin_hist)], ['최대주주', c.major_holder], ['투자상품', c.products],
-        ['증권사거래', c.brokers], ['결산', c.report || (c.fiscal ? c.fiscal + ' 기준' : '')], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
+        ['증권사거래', c.brokers], ['결산', settleText(c)], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
         .filter(([, v]) => v).map(([k, v]) => k === '__fin__' ? v : `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
     </div><div class="btns"><button class="btn warn sm" id="delc">기업 삭제</button></div></div>`;
 
@@ -416,13 +416,18 @@ async function renderCompany(id) {
   $('#delc').onclick = async () => { if (confirm(`${c.name}을(를) 기록과 함께 삭제할까요?`)) { await sb.from('companies').delete().eq('id', id).then(must); S.districts = []; location.hash = '#/list'; } };
   $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
   $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
-  $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); rerender(); } }));
+  $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); await syncLast(id); rerender(); } }));
   $$('[data-editact]').forEach((b) => (b.onclick = () => openActivity(id, { edit: acts.find((a) => a.id === +b.dataset.editact) })));
   $$('[data-editdeal]').forEach((b) => (b.onclick = () => openDeal(id, c.stage, deals.find((d) => d.id === +b.dataset.editdeal))));
   $('#keyman').onclick = () => openKeyman(c);
   $$('[data-deldeal]').forEach((b) => (b.onclick = async () => { if (confirm('이 성사 기록을 삭제할까요?')) { must(await sb.from('deals').delete().eq('id', b.dataset.deldeal)); rerender(); } }));
 }
 
+// 기록을 고치거나 지우면 '최근 접촉'을 실제 기록 기준으로 다시 맞춤
+async function syncLast(companyId) {
+  const r = must(await sb.from('activities').select('occurred_at').eq('company_id', companyId).order('occurred_at', { ascending: false }).limit(1));
+  must(await sb.from('companies').update({ last_contact_at: r[0]?.occurred_at || null }).eq('id', companyId));
+}
 function actSummary(acts) {
   const n = (f) => acts.filter(f).length;
   const calls = n((a) => a.kind === '전화'), meets = n((a) => ['방문', '미팅'].includes(a.kind)), reach = n((a) => ['통화완료', '담당자 통화', '미팅 약속', '세미나 참석 확정', '자료 요청'].includes(a.outcome));
@@ -446,6 +451,12 @@ const cleanName = (n) => String(n || '').replace(/\(주\)|㈜|주식회사|\(유
 // 쉼표(·대시)마다 줄바꿈 — 숫자 천단위 쉼표(공백 없음)는 그대로
 const brk = (v) => esc(v).replace(/([,，])\s+/g, '$1<br>').replace(/\s+—\s+/g, '<br>— ');
 // 실적 추이: "2025 매출 1,681억 · 영업익 32.8억 / 2024 …" → 연도별 표
+// 결산 표시: 화면 수치의 결산기와 DART 최신 공시가 다르면 둘 다 표시
+function settleText(c) {
+  const fz = (c.fiscal || '').slice(0, 7), m = (c.report || '').match(/\((\d{4})\.(\d{2})\)/);
+  if (c.report && m && fz && fz !== `${m[1]}-${m[2]}`) return `수치 기준 ${fz.replace('-', '.')} 결산 (당사DB) · DART 최신 공시: ${c.report}`;
+  return c.report || (fz ? fz.replace('-', '.') + ' 결산' : '');
+}
 function finTable(h) {
   if (!h) return '';
   const num = (x) => (x == null ? null : parseFloat(x.replace(/,/g, '')));
@@ -455,12 +466,13 @@ function finTable(h) {
   }).filter(Boolean);
   if (!rows.length) return `<div class="k">실적 추이</div><div class="v">${esc(h)}</div>`;
   const body = rows.map((x, i) => {
-    const prev = rows[i + 1], a = num(x.r), b = prev && num(prev.r);
+    const prev = rows[i + 1], a = num(x.r), once = (y) => rows.filter((z) => z.y === y).length === 1, b = prev && prev.y !== x.y && once(prev.y) && once(x.y) ? num(prev.r) : null;
     const g = a != null && b ? Math.round(((a - b) / Math.abs(b)) * 100) : null;
     const neg = num(x.o) < 0;
     return `<tr><td>${x.y}</td><td>${x.r ? esc(x.r) + '억' : '-'}${g != null ? ` <small class="${g < 0 ? 'dn' : 'up'}">${g > 0 ? '+' : ''}${g}%</small>` : ''}</td><td class="${neg ? 'dn' : ''}">${x.o ? esc(num(x.o) === 0 ? x.o.replace('-', '') : x.o) + '억' : '-'}</td></tr>`;
   }).join('');
-  return `<div class="fin"><div class="k" style="margin-bottom:4px">실적 추이</div><table><thead><tr><th>연도</th><th>매출 (전년비)</th><th>영업이익</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  const dup = new Set(rows.map((x) => x.y)).size !== rows.length;
+  return `<div class="fin"><div class="k" style="margin-bottom:4px">실적 추이</div><table><thead><tr><th>연도</th><th>매출 (전년비)</th><th>영업이익</th></tr></thead><tbody>${body}</tbody></table>${dup ? '<div class="muted" style="margin-top:4px">같은 연도가 2번 있는 것은 결산기 변경(1년 미만 사업연도)으로 보여 전년비를 계산하지 않았습니다.</div>' : ''}</div>`;
 }
 function insightCard(c) {
   const ins = c.insight || {};
@@ -508,7 +520,7 @@ async function openActivity(companyId, preset = {}) {
   openSheet(`<h2>통화·활동 기록</h2><div class="sub">${esc(c.name)} · 통화·방문할 때마다 새로 추가하세요</div>
     <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
     <label>유형</label>${chips('kind', KINDS, preset.kind || '전화')}
-    <label>결과</label>${chips('out', OUTCOMES, '')}
+    <label>결과 <span class="muted">(다시 누르면 선택 해제)</span></label>${chips('out', OUTCOMES, '', false, true)}
     <label>통화 상대</label><input id="cp" placeholder="예: 김OO 재무팀장">
     <label>내용</label><textarea id="sm" placeholder="통화 내용, 고객 반응, 요청사항"></textarea>
     ${nextBlock(null, c.assignee)}
@@ -548,7 +560,7 @@ function openActivityEdit(companyId, a) {
   openSheet(`<h2>기록 수정·추가</h2><div class="sub">${fmtDT(a.occurred_at)} 기록 ${memberBadge(a.user_id)}</div>
     <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
     <label>유형</label>${chips('kind', KINDS, a.kind)}
-    <label>결과</label>${chips('out', OUTCOMES, a.outcome || '')}
+    <label>결과 <span class="muted">(다시 누르면 선택 해제)</span></label>${chips('out', OUTCOMES, a.outcome || '', false, true)}
     <label>통화 상대</label><input id="cp" value="${esc(a.contact_person || '')}" placeholder="예: 김OO 재무팀장">
     <label>내용 (직접 고칠 수 있습니다)</label><textarea id="sm">${esc(a.summary || '')}</textarea>
     <label>덧붙일 내용 (저장하면 오늘 날짜와 함께 아래에 추가)</label><textarea id="ad2" style="min-height:70px" placeholder="예: 오후에 재무팀장이 회신 — 다음 주 미팅 가능"></textarea>
@@ -562,6 +574,7 @@ function openActivityEdit(companyId, a) {
         occurred_at: new Date(`${$('#ad', p).value}T${$('#at', p).value || '00:00'}`).toISOString(),
         contact_person: $('#cp', p).value.trim() || null, summary: summary || null,
       }).eq('id', a.id));
+      await syncLast(companyId);
       toast('수정했습니다'); closeSheet(); rerender();
     };
   });
@@ -625,8 +638,8 @@ function openCompanyEdit(c) {
       $$('[data-k]', p).forEach((i) => { const v = i.value.trim(); o[i.dataset.k] = v === '' ? null : ['cash', 'retained'].includes(i.dataset.k) ? +v : v; });
       if (!o.name) { toast('회사명을 입력해 주세요'); return; }
       if (o.biz_no) o.biz_no = fmtBiz(o.biz_no);
-      if (o.address && !c) Object.assign(o, regionOf(o.address));
-      if (c) { must(await sb.from('companies').update(o).eq('id', c.id)); closeSheet(); rerender(); }
+      if (o.address && (!c || o.address !== c.address)) { const rg = regionOf(o.address); if (rg.region) Object.assign(o, rg); }
+      if (c) { must(await sb.from('companies').update(o).eq('id', c.id)); S.districts = []; closeSheet(); rerender(); }
       else {
         const r = must(await sb.from('companies').insert({ ...o, source: '직접 추가', assignee: S.me.user_id }).select('id').single());
         S.districts = []; closeSheet(); location.hash = `#/c/${r.id}`;
