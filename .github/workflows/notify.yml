@@ -1,8 +1,11 @@
 name: 알림 발송
 on:
   schedule:
-    - cron: '0 9 * * *'    # 매일 18:00 (한국시간) — 내일 연락할 곳
-    - cron: '30 23 * * *'  # 매일 08:30 (한국시간) — 오늘 연락할 곳·만기 (월요일은 계좌 여부 업데이트 알림 추가)
+    # GitHub 예약 실행은 늦게 시작되는 일이 잦아 시각마다 두 번 걸어 두고, 먼저 도착한 실행만 보냅니다(중복 발송 방지).
+    - cron: '23 23 * * *'  # 08:23 (한국시간) — 오늘 연락할 곳·만기 (월요일은 계좌 여부 업데이트 알림 추가)
+    - cron: '43 23 * * *'  # 08:43 (한국시간) — 위 실행이 늦을 때 대비
+    - cron: '53 8 * * *'   # 17:53 (한국시간) — 내일 연락할 곳
+    - cron: '13 9 * * *'   # 18:13 (한국시간) — 위 실행이 늦을 때 대비
   workflow_dispatch:
     inputs:
       mode:
@@ -19,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci --omit=dev --no-audit --no-fund
       - run: node scripts/notify.mjs

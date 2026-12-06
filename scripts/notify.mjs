@@ -20,6 +20,15 @@ const mode = process.env.MODE || (kstNow.getUTCHours() >= 12 ? 'evening' : 'morn
 console.log('mode', mode, 'KST', kstNow.toISOString());
 
 const conf = Object.fromEntries(must(await sb.from('app_config').select('key,value')).map((r) => [r.key, r.value]));
+// 예약 실행: 시간대를 벗어난 늦은 실행은 보내지 않고(새벽 알림 방지), 같은 날 같은 알림은 한 번만 보냄
+const scheduled = !process.env.MODE;
+const hourKST = kstNow.getUTCHours() + kstNow.getUTCMinutes() / 60;
+const sentKey = 'sent_' + mode, today = kstYmd(0);
+if (scheduled) {
+  const ok = mode === 'morning' ? hourKST >= 7.5 && hourKST < 12 : hourKST >= 17 && hourKST < 22;
+  if (!ok) { console.log('알림 시간대를 벗어난 실행이라 보내지 않습니다.', hourKST.toFixed(2)); process.exit(0); }
+  if (conf[sentKey] === today) { console.log('오늘 이미 보낸 알림입니다.'); process.exit(0); }
+}
 if (!conf.vapid_public || !conf.vapid_private) { console.log('아직 앱에서 알림을 켠 기기가 없습니다.'); process.exit(0); }
 webpush.setVapidDetails(process.env.GITHUB_REPOSITORY_OWNER ? `https://${process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()}.github.io/` : 'mailto:noreply@example.com', conf.vapid_public, conf.vapid_private);
 
@@ -80,3 +89,4 @@ for (const s of subs) {
   }
 }
 console.log(`발송 ${sent}건, 만료 기기 정리 ${gone}대`);
+if (scheduled) must(await sb.from('app_config').upsert({ key: sentKey, value: today }));
