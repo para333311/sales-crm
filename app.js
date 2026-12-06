@@ -384,7 +384,7 @@ async function renderCompany(id) {
         <div><label style="margin-top:0">영업 단계</label><select id="stage">${STAGES.map((s) => `<option${s === c.stage ? ' selected' : ''}>${s}</option>`).join('')}</select></div>
         <div><label style="margin-top:0">담당</label><select id="asg">${memberOpts(c.assignee)}</select></div>
       </div>
-      <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}</div>
+      <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}<div style="text-align:right"><button type="button" class="linkbtn" id="editph">전화번호 수정</button></div></div>
       <div class="btns"><button class="btn" id="log">＋ 통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
       ${acts.length ? `<div class="muted" style="margin-top:8px">지금까지 ${actSummary(acts)}</div>` : ''}
     </div>
@@ -404,7 +404,7 @@ async function renderCompany(id) {
         ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['__fin__', finTable(c.fin_hist)], ['최대주주', c.major_holder], ['투자상품', c.products],
         ['증권사거래', c.brokers], ['결산', settleText(c)], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
         .filter(([, v]) => v).map(([k, v]) => k === '__fin__' ? v : `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
-    </div><div class="btns"><button class="btn warn sm" id="delc">기업 삭제</button></div></div>`;
+    </div><div class="btns"><button class="btn sec" id="edit2">기업 정보 수정</button></div></div>`;
 
   const upd = async (patch, msg) => { must(await sb.from('companies').update(patch).eq('id', id)); if (msg) toast(msg); };
   $('#stage').onchange = (e) => upd({ stage: e.target.value }, '단계 변경');
@@ -415,7 +415,8 @@ async function renderCompany(id) {
   $('#next').onclick = () => openFollowup(id, null, c.assignee);
   $('#deal').onclick = () => openDeal(id, c.stage);
   $('#edit').onclick = () => openCompanyEdit(c);
-  $('#delc').onclick = async () => { if (confirm(`${c.name}을(를) 기록과 함께 삭제할까요?`)) { await sb.from('companies').delete().eq('id', id).then(must); S.districts = []; location.hash = '#/list'; } };
+  $('#edit2').onclick = () => openCompanyEdit(c);
+  $('#editph').onclick = () => openCompanyEdit(c, 'phone');
   $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
   $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
   $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); await syncLast(id); rerender(); } }));
@@ -629,25 +630,58 @@ function openDeal(companyId, stage, ed = null) {
 }
 
 // ───────── 기업 추가·수정 ─────────
-function openCompanyEdit(c) {
-  const F = [['name', '회사명 *'], ['ceo', '대표자'], ['phone', '대표번호'], ['direct_phone', '직통번호'], ['address', '주소'], ['industry', '업종'], ['biz_no', '사업자번호'], ['homepage', '홈페이지'], ['cash', '현금성자산(억)'], ['retained', '미처분잉여금(억)']];
-  openSheet(`<h2>${c ? '회사 정보 수정' : '기업 직접 추가'}</h2><div class="sub">${c ? '' : '현장에서 찾은 회사를 바로 등록합니다.'}</div>
-    ${F.map(([k, l]) => `<label>${l}</label><input data-k="${k}" value="${esc(c?.[k] ?? '')}"${['cash', 'retained'].includes(k) ? ' type="number" step="0.1" inputmode="decimal"' : ''}${k === 'phone' || k === 'direct_phone' ? ' type="tel"' : ''}>`).join('')}
-    <label>계좌 여부</label><select data-k="account_status">${['', '계좌없음', '계좌없음(추정)', '대조필요', '계좌보유', ...(c?.account_status && !['계좌없음', '계좌없음(추정)', '대조필요', '계좌보유'].includes(c.account_status) ? [c.account_status] : [])]
-      .map((v) => `<option value="${esc(v)}"${(c?.account_status || '') === v ? ' selected' : ''}>${esc(v || '미확인')}</option>`).join('')}</select>
+// 회사 정보 수정 (잘못된 내용·전화번호 고치기). 바뀐 칸만 저장합니다.
+const EDIT_GROUPS = [
+  ['연락처', [['phone', '대표번호', 'tel'], ['direct_phone', '직통번호', 'tel'], ['phone2', '당사DB 번호', 'tel'], ['fax', '팩스', 'tel']]],
+  ['기본 정보', [['name', '회사명 *'], ['ceo', '대표자'], ['ceo_school', '대표 출신학교'], ['industry', '업종'], ['corp_form', '기업형태'], ['employees', '종업원수(명)', 'int'],
+    ['address', '주소'], ['biz_no', '사업자번호'], ['founded', '설립일'], ['homepage', '홈페이지']]],
+  ['재무 (억원)', [['cash', '현금성자산', 'num'], ['liq_fin', '유동성금융자산', 'num'], ['retained', '미처분잉여금', 'num'], ['assets', '자산총계', 'num'],
+    ['revenue', '매출액', 'num'], ['op_income', '영업이익', 'num'], ['net_income', '순이익', 'num']]],
+  ['거래 정보', [['major_holder', '최대주주'], ['products', '투자상품'], ['brokers', '증권사거래']]],
+];
+const ACCTS = ['계좌없음', '계좌없음(추정)', '대조필요', '계좌보유'];
+function openCompanyEdit(c, focus) {
+  const field = ([k, l, t]) => `<label>${l}</label><input data-k="${k}" data-t="${t || ''}" value="${esc(c?.[k] ?? '')}"${t === 'tel' ? ' type="tel"' : t ? ' inputmode="decimal"' : ''}>`;
+  const groups = c ? EDIT_GROUPS : EDIT_GROUPS.slice(0, 2);
+  openSheet(`<h2>${c ? '기업 정보 수정' : '기업 직접 추가'}</h2><div class="sub">${c ? '잘못된 내용이나 전화번호를 고친 뒤 [저장]을 누르세요.<br>바뀐 칸만 저장됩니다.' : '현장에서 찾은 회사를 바로 등록합니다.'}</div>
+    ${groups.map(([g, fs]) => `<h3 style="margin-top:16px">${g}</h3>${fs.map(field).join('')}${g === '기본 정보' ? `<label>계좌 여부</label><select data-k="account_status">${['', ...ACCTS, ...(c?.account_status && !ACCTS.includes(c.account_status) ? [c.account_status] : [])]
+      .map((v) => `<option value="${esc(v)}"${(c?.account_status || '') === v ? ' selected' : ''}>${esc(v || '미확인')}</option>`).join('')}</select>` : ''}`).join('')}
     ${c ? '' : `<label>메모</label><textarea data-k="memo"></textarea>`}
-    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>
+    ${c ? '<div style="text-align:center;margin-top:22px"><button type="button" class="linkbtn" id="delc">이 기업을 목록에서 완전히 지우기</button></div>' : ''}`, (p) => {
+    if (focus) { const el = $(`[data-k="${focus}"]`, p); if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); } }
     $('#save', p).onclick = async () => {
       const o = {};
-      $$('[data-k]', p).forEach((i) => { const v = i.value.trim(); o[i.dataset.k] = v === '' ? null : ['cash', 'retained'].includes(i.dataset.k) ? +v : v; });
-      if (!o.name) { toast('회사명을 입력해 주세요'); return; }
-      if (o.biz_no) o.biz_no = fmtBiz(o.biz_no);
-      if (o.address && (!c || o.address !== c.address)) { const rg = regionOf(o.address); if (rg.region) Object.assign(o, rg); }
-      if (c) { must(await sb.from('companies').update(o).eq('id', c.id)); S.districts = []; closeSheet(); rerender(); }
-      else {
-        const r = must(await sb.from('companies').insert({ ...o, source: '직접 추가', assignee: S.me.user_id }).select('id').single());
-        S.districts = []; closeSheet(); location.hash = `#/c/${r.id}`;
+      for (const i of $$('[data-k]', p)) {
+        const k = i.dataset.k, t = i.dataset.t; let v = i.value.trim();
+        if (v === '') v = null;
+        else if (t === 'num' || t === 'int') {
+          const n = Number(v.replace(/[,\s억명원]/g, ''));
+          if (!Number.isFinite(n)) { toast(`${i.previousElementSibling.textContent}: 숫자로 입력해 주세요`); i.focus(); return; }
+          v = t === 'int' ? Math.round(n) : n;
+        }
+        if (!c || String(c[k] ?? '') !== String(v ?? '')) o[k] = v;
       }
+      if (c && !Object.keys(o).length) { toast('바뀐 내용이 없습니다'); return; }
+      if (!c && !o.name) { toast('회사명을 입력해 주세요'); return; }
+      if (c && 'name' in o && !o.name) { toast('회사명은 비울 수 없습니다'); return; }
+      if (o.biz_no) o.biz_no = fmtBiz(o.biz_no);
+      if (o.address) { const rg = regionOf(o.address); if (rg.region) Object.assign(o, rg); }
+      const btn = $('#save', p); btn.disabled = true;
+      try {
+        if (c) { must(await sb.from('companies').update(o).eq('id', c.id)); S.districts = []; closeSheet(); toast(`${Object.keys(o).length}개 항목을 수정했습니다`); rerender(); }
+        else {
+          const r = must(await sb.from('companies').insert({ ...o, source: '직접 추가', assignee: S.me.user_id }).select('id').single());
+          S.districts = []; closeSheet(); location.hash = `#/c/${r.id}`;
+        }
+      } catch { btn.disabled = false; }
+    };
+    // 삭제는 실수 방지를 위해 회사명을 그대로 입력해야만 진행
+    if (c) $('#delc', p).onclick = async () => {
+      const typed = prompt(`정말 지우려면 회사명을 그대로 입력하세요.\n기록·성사·일정도 함께 지워지고 되돌릴 수 없습니다.\n\n${c.name}`);
+      if (typed == null) return;
+      if (typed.trim() !== c.name.trim()) { toast('회사명이 달라 지우지 않았습니다'); return; }
+      must(await sb.from('companies').delete().eq('id', c.id)); S.districts = []; closeSheet(); toast('삭제했습니다'); location.hash = '#/list';
     };
   });
 }
