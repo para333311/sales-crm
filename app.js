@@ -487,7 +487,7 @@ function insightCard(c) {
     ${news ? `<ul class="ins-l">${news}</ul>` : `<div class="muted">${brk(ins.none || '공시 자료에서 신규사업 관련 내용을 찾지 못했습니다. 아래 뉴스 검색으로 최근 소식을 확인하고, 만나서 "요즘 새로 준비하시는 사업이 있으신지" 여쭤보세요.')}</div>`}
     ${topics ? `<div class="ins-h">대화 주제</div><ol class="ins-l">${topics}</ol>` : '<div class="muted">대화 주제 자료가 아직 없습니다.</div>'}
     <div class="btns"><a class="btn sec sm" href="https://search.naver.com/search.naver?where=news&sort=1&query=${q}" target="_blank" rel="noopener">최신 뉴스 검색</a>
-      <a class="btn sec sm" href="https://search.naver.com/search.naver?where=news&sort=1&query=${q}+${encodeURIComponent('신사업 OR 투자 OR 신설')}" target="_blank" rel="noopener">신사업 뉴스</a>
+      <a class="btn sec sm" href="https://search.naver.com/search.naver?where=news&sort=1&query=${q}+${encodeURIComponent('신사업 | 투자 | 신설')}" target="_blank" rel="noopener">신사업 뉴스</a>
       ${c.dart_url ? `<a class="btn sec sm" href="${esc(c.dart_url)}" target="_blank" rel="noopener">공시 원문</a>` : ''}</div>
     ${ins.asof ? `<div class="muted" style="margin-top:6px">${brk(ins.asof)}</div>` : ''}</div>`;
 }
