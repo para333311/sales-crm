@@ -52,7 +52,7 @@ const telHref = (p) => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
 const firstPhone = (p) => String(p || '').split(/[~,/]| 또는 /)[0].trim();
 
 function toast(msg, ms = 2200) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('act'); t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
 function must(res) {
@@ -97,7 +97,9 @@ const memberOpts = (sel, allowNone = true) =>
   S.members.map((m) => `<option value="${m.user_id}"${m.user_id === sel ? ' selected' : ''}>${esc(m.name)}</option>`).join('');
 
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-close]')) { closeSheet(); return; }
+  if (e.target.closest('[data-close]')) { S.afterSave = null; closeSheet(); return; }
+  const ed = e.target.closest('[data-editrec]');
+  if (ed) { e.preventDefault(); e.stopPropagation(); openEditRec(ed.dataset.editrec, +ed.dataset.id); return; }
   const dl = e.target.closest('[data-delrec]');
   if (dl) { e.preventDefault(); e.stopPropagation(); delRecord(dl.dataset.delrec, +dl.dataset.id, +dl.dataset.cid, dl.dataset.what); return; }
   const dr = e.target.closest('[data-drill]');
@@ -130,7 +132,7 @@ async function route() {
   closeSheet();
   const h = location.hash || '#/today';
   const [, name, id] = h.split('/');
-  $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'c' ? 'list' : name)));
+  $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'c' ? 'list' : name === 'trash' ? 'settings' : name)));
   window.scrollTo(0, 0);
   S.rid = (S.rid || 0) + 1;
   try {
@@ -140,11 +142,17 @@ async function route() {
     else if (name === 'deals') await renderDeals();
     else if (name === 'settings') await renderSettings();
     else if (name === 'journal') await renderJournal(jctx());
+    else if (name === 'trash') await renderTrash();
     else await renderToday();
   } catch (err) { console.error(err); view().innerHTML = `<div class="empty">불러오지 못했습니다. 네트워크를 확인해 주세요.<br><small>${esc(err.message || err)}</small></div>`; }
 }
-window.addEventListener('hashchange', route);
-const rerender = () => route();
+window.addEventListener('hashchange', () => {
+  S.afterSave = null;
+  const t = $('#toast'); if (t.classList.contains('act') && Date.now() - (toastUndo.at || 0) > 1500) t.classList.remove('show', 'act');
+  route();
+});
+// 저장·삭제 후 화면 새로고침 (숫자 목록에서 열었으면 그 목록을 다시 띄움)
+const rerender = async () => { const back = S.afterSave; S.afterSave = null; await route(); if (back) openDrill(back); };
 
 // ───────── 로그인 ─────────
 function renderLogin(mode = 'login') {
@@ -217,16 +225,115 @@ const drill = (spec) => ` data-drill="${esc(JSON.stringify(spec))}" role="button
 let lastDrill = null;
 // 기록 삭제 (활동·성사) — 어느 화면에서든 같은 확인 절차
 const delBtn = (t, id, cid, what) => `<button class="btn sm sec rowdel" data-delrec="${t}" data-id="${id}" data-cid="${cid || ''}" data-what="${esc(what)}">삭제</button>`;
+const TBL = { act: 'activities', deal: 'deals', fu: 'followups' };
+const TBL_LABEL = { activities: '활동 기록', deals: '성사 기록', followups: '연락 예약', companies: '기업' };
 async function delRecord(t, id, cid, what) {
-  const label = t === 'deal' ? '성사 기록' : '활동 기록';
-  if (!confirm(`이 ${label}을 삭제할까요?\n\n${what}\n\n삭제하면 되돌릴 수 없습니다.`)) return;
-  try { must(await sb.from(t === 'deal' ? 'deals' : 'activities').delete().eq('id', id)); } catch { return; }
-  if (t !== 'deal' && cid) await syncLast(cid);
-  toast('삭제했습니다');
-  const reopen = $('#drl') && lastDrill;
+  const tbl = TBL[t], label = TBL_LABEL[tbl];
+  const keep = (await trashReady()) ? '지워도 30일 동안 휴지통(설정 → 휴지통)에서 복구할 수 있습니다.' : '지워도 30일 동안 이 기기의 휴지통(설정 → 휴지통)에서 복구할 수 있습니다.';
+  if (!confirm(`이 ${label}을 삭제할까요?\n\n${what}\n\n${keep}`)) return false;
+  try { await keepCopy(tbl, id); must(await sb.from(tbl).delete().eq('id', id)); } catch { return false; }
+  if (tbl === 'activities' && cid) await syncLast(cid);
+  const reopen = $('#drl') ? lastDrill : null;
   await rerender();
-  if (reopen) openDrill(lastDrill);
+  if (reopen) openDrill(reopen);
+  toastUndo('삭제했습니다', async () => {
+    if (!(await restoreLatest(tbl, id))) return false;
+    if (tbl === 'activities' && cid) await syncLast(cid);
+    const again = $('#drl') ? lastDrill : null; await rerender(); if (again) openDrill(again);
+    return true;
+  });
+  return true;
 }
+const editBtn = (t, id) => `<button class="btn sm sec rowdel" data-editrec="${t}" data-id="${id}">수정</button>`;
+async function openEditRec(t, id) {
+  const from = $('#drl') ? lastDrill : null;
+  try {
+    if (t === 'deal') { const d = must(await sb.from('deals').select('*,companies(stage)').eq('id', id).single()); S.afterSave = from; openDeal(d.company_id, d.companies?.stage, d); }
+    else if (t === 'fu') { const f = must(await sb.from('followups').select('*').eq('id', id).single()); S.afterSave = from; openFollowup(f.company_id, f); }
+    else { const a = must(await sb.from('activities').select('*').eq('id', id).single()); S.afterSave = from; openActivityEdit(a.company_id, a); }
+  } catch { /* must()가 안내 */ }
+}
+
+// ───────── 휴지통 ─────────
+// 서버 휴지통(supabase/trash.sql)이 있으면 지울 때 DB가 자동 보관, 없으면 이 기기에 사본 보관
+const LT_KEY = 'yn_trash';
+const ltGet = () => { try { const lim = Date.now() - 30 * 864e5; return JSON.parse(localStorage.getItem(LT_KEY) || '[]').filter((x) => x.at > lim); } catch { return []; } };
+const ltSet = (a) => { try { localStorage.setItem(LT_KEY, JSON.stringify(a.slice(-300))); } catch { /* 저장공간 없음 */ } };
+async function trashReady() {
+  if (S.trashOK === undefined) { const r = await sb.from('trash').select('id').limit(1); S.trashOK = !r.error; }
+  return S.trashOK;
+}
+async function keepCopy(tbl, id) {
+  if (await trashReady()) return;
+  const r = must(await sb.from(tbl).select('*').eq('id', id).maybeSingle());
+  if (r) { const a = ltGet(); a.push({ k: `${tbl}:${id}:${Date.now()}`, tbl, data: r, at: Date.now(), by: S.me.user_id }); ltSet(a); }
+}
+async function restoreLocal(k) {
+  const a = ltGet(), x = a.find((v) => v.k === k); if (!x) { toast('휴지통에서 찾지 못했습니다'); return false; }
+  const { id, ...row } = x.data;
+  must(await sb.from(x.tbl).insert(row));
+  if (x.tbl === 'activities') await syncLast(row.company_id);
+  ltSet(ltGet().filter((v) => v.k !== k));
+  return true;
+}
+async function restoreLatest(tbl, id) {
+  if (await trashReady()) {
+    const t = must(await sb.from('trash').select('id').eq('tbl', tbl).eq('row_id', id).order('id', { ascending: false }).limit(1));
+    if (!t.length) { toast('휴지통에서 찾지 못했습니다'); return false; }
+    must(await sb.rpc('restore_trash', { tid: t[0].id }));
+    return true;
+  }
+  const x = ltGet().filter((v) => v.tbl === tbl && v.data.id === id).pop();
+  return x ? restoreLocal(x.k) : (toast('휴지통에서 찾지 못했습니다'), false);
+}
+function toastUndo(msg, fn) {
+  const t = $('#toast');
+  t.innerHTML = `${esc(msg)}<button class="tbtn">되돌리기</button>`; t.classList.add('show', 'act'); toastUndo.at = Date.now();
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show', 'act'), 7000);
+  t.querySelector('.tbtn').onclick = async () => {
+    t.classList.remove('show', 'act');
+    try { if (await fn()) toast('되돌렸습니다'); } catch { /* must()가 안내 */ }
+  };
+}
+async function renderTrash() {
+  const my = S.rid;
+  setTitle('휴지통');
+  const ok = await trashReady();
+  let items = [];
+  if (ok) {
+    const rows = must(await sb.from('trash').select('*').order('id', { ascending: false }).limit(300));
+    const co = new Set(rows.filter((r) => r.tbl === 'companies').map((r) => r.row_id + '|' + r.deleted_at)), kids = {};
+    rows.forEach((r) => { const k = r.company_id + '|' + r.deleted_at; if (r.tbl !== 'companies' && co.has(k)) kids[k] = (kids[k] || 0) + 1; });
+    items = rows.filter((r) => r.tbl === 'companies' || !co.has(r.company_id + '|' + r.deleted_at))
+      .map((r) => ({ src: 's', key: r.id, tbl: r.tbl, data: r.data, at: r.deleted_at, by: r.deleted_by, kids: kids[r.row_id + '|' + r.deleted_at] || 0 }));
+  }
+  items = items.concat(ltGet().reverse().map((x) => ({ src: 'l', key: x.k, tbl: x.tbl, data: x.data, at: new Date(x.at).toISOString(), by: x.by, kids: 0 })));
+  const ids = [...new Set(items.filter((x) => x.tbl !== 'companies').map((x) => x.data.company_id))], names = {};
+  if (ids.length) must(await sb.from('companies').select('id,name').in('id', ids)).forEach((c) => (names[c.id] = c.name));
+  items.forEach((x) => { if (x.tbl === 'companies') names[x.data.id] ??= x.data.name; });
+  if (my !== S.rid) return;
+  const desc = (x) => {
+    const d = x.data;
+    if (x.tbl === 'activities') return `${fmtDT(d.occurred_at)} · ${esc(d.kind)}${d.outcome ? ' · ' + esc(d.outcome) : ''}${d.contact_person ? ' · ' + esc(d.contact_person) : ''}${d.summary ? `<br>${esc(d.summary)}` : ''}`;
+    if (x.tbl === 'deals') return `${fmtD(d.closed_on)} · ${esc(d.kind)}${d.product ? ' · ' + esc(d.product) : ''}${d.amount ? ' · ' + man(d.amount) : ''}`;
+    if (x.tbl === 'followups') return `${fmtDT(d.due_at)} 연락 예약${d.note ? ' · ' + esc(d.note) : ''}`;
+    return `${esc(d.ceo || '')}${d.biz_no ? ' · ' + esc(d.biz_no) : ''}${x.kids ? `<br>함께 지워진 기록 ${x.kids}건도 같이 복구됩니다` : ''}`;
+  };
+  const name = (x) => esc(x.tbl === 'companies' ? x.data.name : names[x.data.company_id] || '(지워진 기업 — 기업부터 복구)');
+  view().innerHTML = `<div class="card"><div class="muted">${ok ? '지운 기록과 기업을 30일 동안 보관합니다.<br>두 분 모두 여기서 복구할 수 있고,<br>30일이 지나면 자동으로 비워집니다.' : '지운 기록을 이 기기에 30일 동안 보관합니다.<br>다른 기기에서 지운 기록은 여기 보이지 않습니다.'}</div></div>
+    <div class="card">${items.length ? items.map((x) => `<div class="list-row"><div class="t"><button class="btn sm ok rowdel" data-restore="${x.src}:${esc(String(x.key))}">복구</button><span class="badge">${TBL_LABEL[x.tbl]}</span> ${name(x)}</div>
+      <div class="d">${desc(x)}</div><div class="d muted">${fmtDT(x.at)} 삭제 ${x.by ? memberBadge(x.by) : ''}</div></div>`).join('') : '<div class="empty">휴지통이 비어 있습니다.</div>'}</div>`;
+  $$('[data-restore]').forEach((b) => (b.onclick = async () => {
+    const [src, ...k] = b.dataset.restore.split(':'), key = k.join(':');
+    b.disabled = true;
+    try {
+      if (src === 's') { const n = must(await sb.rpc('restore_trash', { tid: +key })); toast(n ? `복구했습니다 (함께 지운 기록 ${n}건 포함)` : '복구했습니다'); S.districts = []; }
+      else if (await restoreLocal(key)) toast('복구했습니다');
+    } catch { b.disabled = false; return; }
+    renderTrash();
+  }));
+}
+
 async function openDrill(spec) {
   lastDrill = spec;
   openSheet(`<h2>${esc(spec.title)}</h2><div class="sub" id="drsub">불러오는 중…</div><div id="drl"></div><div class="btns"><button class="btn sec" data-close>닫기</button></div>`);
@@ -264,9 +371,9 @@ async function openDrill(spec) {
     const c = r.companies || {};
     let meta, body = '';
     let del = '';
-    if (spec.t === 'a') { meta = `${hm(new Date(r.occurred_at))} · ${esc(r.kind)}${r.outcome ? ` · <b>${esc(r.outcome)}</b>` : ''}${r.contact_person ? ' · ' + esc(r.contact_person) : ''}`; body = r.summary; del = delBtn('act', r.id, r.company_id, `${c.name || ''} · ${fmtDT(r.occurred_at)} · ${r.kind}`); }
-    else if (spec.t === 'd') { meta = `<b>${esc(r.kind)}</b>${r.product ? ' · ' + esc(r.product) : ''}${r.amount ? ' · ' + man(r.amount) : ''}${r.maturity_on ? ' · 만기 ' + fmtD(r.maturity_on) : ''}`; body = r.memo; del = delBtn('deal', r.id, r.company_id, `${c.name || ''} · ${fmtD(r.closed_on)} · ${r.kind}`); }
-    else { meta = `<span class="${dueCls(r.due_at)}">${hm(new Date(r.due_at))} (${rel(r.due_at)})</span>`; body = r.note; }
+    if (spec.t === 'a') { meta = `${hm(new Date(r.occurred_at))} · ${esc(r.kind)}${r.outcome ? ` · <b>${esc(r.outcome)}</b>` : ''}${r.contact_person ? ' · ' + esc(r.contact_person) : ''}`; body = r.summary; del = delBtn('act', r.id, r.company_id, `${c.name || ''} · ${fmtDT(r.occurred_at)} · ${r.kind}`) + editBtn('act', r.id); }
+    else if (spec.t === 'd') { meta = `<b>${esc(r.kind)}</b>${r.product ? ' · ' + esc(r.product) : ''}${r.amount ? ' · ' + man(r.amount) : ''}${r.maturity_on ? ' · 만기 ' + fmtD(r.maturity_on) : ''}`; body = r.memo; del = delBtn('deal', r.id, r.company_id, `${c.name || ''} · ${fmtD(r.closed_on)} · ${r.kind}`) + editBtn('deal', r.id); }
+    else { meta = `<span class="${dueCls(r.due_at)}">${hm(new Date(r.due_at))} (${rel(r.due_at)})</span>`; body = r.note; del = delBtn('fu', r.id, r.company_id, `${c.name || ''} · ${fmtDT(r.due_at)} 연락 예약`) + editBtn('fu', r.id); }
     const who = spec.u ? '' : memberBadge(spec.t === 'f' ? r.owner : r.user_id);
     return `${head}<a class="list-row" href="#/c/${c.id}"><div class="t">${del}${esc(c.name || '(삭제된 기업)')} ${c.stage ? stageBadge(c.stage) : ''} ${who}</div><div class="d">${meta}</div>${body ? `<div class="d" style="white-space:pre-wrap;color:var(--ink)">${esc(body)}</div>` : ''}</a>`;
   }).join('') : '<div class="empty">기록이 없습니다.</div>';
@@ -327,7 +434,7 @@ async function renderToday() {
     `<div class="card"><h3>영업 단계 현황<span class="cnt">총 ${(total === 1 && !sc.length ? 0 : total).toLocaleString()}개사</span></h3><div class="bars">${STAGES.map((s) =>
       `<a class="bar" href="#/list" data-stage="${s}" style="color:inherit"><span>${s}</span><span class="track"><span class="fill" style="display:block;width:${Math.max((scm[s] || 0) / total * 100, scm[s] ? 1.5 : 0)}%"></span></span><span class="muted" style="text-align:right">${(scm[s] || 0).toLocaleString()}</span></a>`).join('')}</div></div>` +
     `<div class="card"><h3>최근 활동</h3>${recent.length ? recent.map((a) =>
-      `<a class="list-row" href="#/c/${a.company_id}"><div class="t">${delBtn('act', a.id, a.company_id, `${a.companies?.name || ''} · ${fmtDT(a.occurred_at)} · ${a.kind}`)}${esc(a.companies?.name)} <span class="badge">${esc(a.kind)}</span> ${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ''} ${memberBadge(a.user_id)}</div>
+      `<a class="list-row" href="#/c/${a.company_id}"><div class="t">${delBtn('act', a.id, a.company_id, `${a.companies?.name || ''} · ${fmtDT(a.occurred_at)} · ${a.kind}`)}${editBtn('act', a.id)}${esc(a.companies?.name)} <span class="badge">${esc(a.kind)}</span> ${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ''} ${memberBadge(a.user_id)}</div>
       <div class="d ellip">${fmtDT(a.occurred_at)} · ${esc(a.summary || '')}</div></a>`).join('') : '<div class="muted">아직 기록이 없습니다. 기업 탭에서 회사를 골라 첫 통화를 기록해 보세요.</div>'}</div>`;
   $$('[data-log]').forEach((b) => (b.onclick = () => openActivity(+b.dataset.log)));
   $$('[data-stage]').forEach((a) => (a.onclick = () => { Object.assign(S.list, { stage: a.dataset.stage, rows: [] }); }));
@@ -491,11 +598,11 @@ async function renderCompany(id) {
   $('#editph').onclick = () => openCompanyEdit(c, 'phone');
   $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
   $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
-  $$('[data-delact]').forEach((b) => (b.onclick = async () => { const x = acts.find((v) => v.id === +b.dataset.delact); if (confirm(`이 활동 기록을 삭제할까요?\n\n${fmtDT(x.occurred_at)} · ${x.kind}\n${(x.summary || '').slice(0, 60)}\n\n삭제하면 되돌릴 수 없습니다.`)) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); await syncLast(id); rerender(); } }));
+  $$('[data-delact]').forEach((b) => (b.onclick = () => { const x = acts.find((v) => v.id === +b.dataset.delact); delRecord('act', x.id, id, `${fmtDT(x.occurred_at)} · ${x.kind}${x.summary ? '\n' + x.summary.slice(0, 60) : ''}`); }));
   $$('[data-editact]').forEach((b) => (b.onclick = () => openActivity(id, { edit: acts.find((a) => a.id === +b.dataset.editact) })));
   $$('[data-editdeal]').forEach((b) => (b.onclick = () => openDeal(id, c.stage, deals.find((d) => d.id === +b.dataset.editdeal))));
   $('#keyman').onclick = () => openKeyman(c);
-  $$('[data-deldeal]').forEach((b) => (b.onclick = async () => { if (confirm('이 성사 기록을 삭제할까요?')) { must(await sb.from('deals').delete().eq('id', b.dataset.deldeal)); rerender(); } }));
+  $$('[data-deldeal]').forEach((b) => (b.onclick = () => { const x = deals.find((v) => v.id === +b.dataset.deldeal); delRecord('deal', x.id, id, `${fmtD(x.closed_on)} · ${x.kind}${x.product ? ' · ' + x.product : ''}`); }));
 }
 
 // 기록을 고치거나 지우면 '최근 접촉'을 실제 기록 기준으로 다시 맞춤
@@ -667,7 +774,7 @@ function openFollowup(companyId, fu = null, owner = null) {
       else must(await sb.from('followups').insert({ company_id: companyId, ...nx }));
       toast(`예약: ${fmtDT(nx.due_at)}`); closeSheet(); rerender();
     };
-    if (fu) $('#del', p).onclick = async () => { must(await sb.from('followups').delete().eq('id', fu.id)); closeSheet(); rerender(); };
+    if (fu) $('#del', p).onclick = () => delRecord('fu', fu.id, companyId, `${fmtDT(fu.due_at)} 연락 예약${fu.note ? ' · ' + fu.note : ''}`);
   });
 }
 
@@ -751,10 +858,13 @@ function openCompanyEdit(c, focus) {
     };
     // 삭제는 실수 방지를 위해 회사명을 그대로 입력해야만 진행
     if (c) $('#delc', p).onclick = async () => {
-      const typed = prompt(`정말 지우려면 회사명을 그대로 입력하세요.\n기록·성사·일정도 함께 지워지고 되돌릴 수 없습니다.\n\n${c.name}`);
+      const tr = await trashReady();
+      const typed = prompt(`정말 지우려면 회사명을 그대로 입력하세요.\n기록·성사·일정도 함께 지워집니다.\n${tr ? '30일 동안 휴지통(설정 → 휴지통)에서 복구할 수 있습니다.' : '되돌릴 수 없습니다.'}\n\n${c.name}`);
       if (typed == null) return;
       if (typed.trim() !== c.name.trim()) { toast('회사명이 달라 지우지 않았습니다'); return; }
-      must(await sb.from('companies').delete().eq('id', c.id)); S.districts = []; closeSheet(); toast('삭제했습니다'); location.hash = '#/list';
+      must(await sb.from('companies').delete().eq('id', c.id)); S.districts = []; closeSheet(); location.hash = '#/list';
+      if (tr) toastUndo('기업을 삭제했습니다', async () => { if (!(await restoreLatest('companies', c.id))) return false; S.districts = []; location.hash = `#/c/${c.id}`; return true; });
+      else toast('삭제했습니다');
     };
   });
 }
@@ -900,6 +1010,7 @@ async function renderSettings() {
       <div class="muted">타겟리스트 엑셀(.xlsx)을 고르면 기업이 등록됩니다. 여러 파일을 한 번에 골라도 되고, 같은 사업자번호는 하나로 합쳐집니다. 다시 가져와도 단계·담당·기록은 그대로 유지됩니다.</div>
       <input type="file" id="xf" accept=".xlsx,.xls,.csv" multiple style="margin-top:10px"><div class="progress" hidden id="pg"><div></div></div><div id="pgt" class="muted" style="margin-top:6px"></div></div>
     <div class="card"><h3>영업일지·일괄 다운로드</h3><div class="muted">기간별로 내가 입력한 활동·성사·일정을 정리해 일지로 만들고,<br>메일로 보내거나 엑셀 한 파일로 받습니다.</div><div class="btns"><a class="btn" href="#/journal">영업일지 열기</a></div></div>
+    <div class="card"><h3>휴지통</h3><div class="muted">실수로 지운 기록·예약·성사·기업을 30일 안에 되살립니다.</div><div class="btns"><a class="btn sec" href="#/trash">휴지통 열기</a></div></div>
     <div class="card"><h3>내보내기 (백업)</h3><div class="btns"><button class="btn sec" data-exp="companies">기업</button><button class="btn sec" data-exp="activities">활동 기록</button><button class="btn sec" data-exp="deals">성사 기록</button></div>
       <div class="muted" style="margin-top:6px">엑셀에서 열리는 CSV 파일로 저장됩니다.</div></div>
     <div class="card"><div class="btns"><button class="btn warn" id="lo">로그아웃</button></div></div>`;
