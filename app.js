@@ -98,6 +98,8 @@ const memberOpts = (sel, allowNone = true) =>
 
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-close]')) { closeSheet(); return; }
+  const dl = e.target.closest('[data-delrec]');
+  if (dl) { e.preventDefault(); e.stopPropagation(); delRecord(dl.dataset.delrec, +dl.dataset.id, +dl.dataset.cid, dl.dataset.what); return; }
   const dr = e.target.closest('[data-drill]');
   if (dr) { openDrill(JSON.parse(dr.dataset.drill)); return; }
   const chip = e.target.closest('.chip');
@@ -212,7 +214,21 @@ sb.auth.onAuthStateChange((ev, session) => {
 const isMeet = (a) => a.outcome === '미팅 약속' || ['방문', '미팅'].includes(a.kind);
 const REACHED = ['통화완료', '담당자 통화', '미팅 약속', '세미나 참석 확정', '자료 요청'];
 const drill = (spec) => ` data-drill="${esc(JSON.stringify(spec))}" role="button" tabindex="0"`;
+let lastDrill = null;
+// 기록 삭제 (활동·성사) — 어느 화면에서든 같은 확인 절차
+const delBtn = (t, id, cid, what) => `<button class="btn sm sec rowdel" data-delrec="${t}" data-id="${id}" data-cid="${cid || ''}" data-what="${esc(what)}">삭제</button>`;
+async function delRecord(t, id, cid, what) {
+  const label = t === 'deal' ? '성사 기록' : '활동 기록';
+  if (!confirm(`이 ${label}을 삭제할까요?\n\n${what}\n\n삭제하면 되돌릴 수 없습니다.`)) return;
+  try { must(await sb.from(t === 'deal' ? 'deals' : 'activities').delete().eq('id', id)); } catch { return; }
+  if (t !== 'deal' && cid) await syncLast(cid);
+  toast('삭제했습니다');
+  const reopen = $('#drl') && lastDrill;
+  await rerender();
+  if (reopen) openDrill(lastDrill);
+}
 async function openDrill(spec) {
+  lastDrill = spec;
   openSheet(`<h2>${esc(spec.title)}</h2><div class="sub" id="drsub">불러오는 중…</div><div id="drl"></div><div class="btns"><button class="btn sec" data-close>닫기</button></div>`);
   let rows = [];
   try {
@@ -247,11 +263,12 @@ async function openDrill(spec) {
     const d = dayOf(r), head = d !== last ? `<div class="date-h">${fmtD(d)} · ${rel(d)}</div>` : ''; last = d;
     const c = r.companies || {};
     let meta, body = '';
-    if (spec.t === 'a') { meta = `${hm(new Date(r.occurred_at))} · ${esc(r.kind)}${r.outcome ? ` · <b>${esc(r.outcome)}</b>` : ''}${r.contact_person ? ' · ' + esc(r.contact_person) : ''}`; body = r.summary; }
-    else if (spec.t === 'd') { meta = `<b>${esc(r.kind)}</b>${r.product ? ' · ' + esc(r.product) : ''}${r.amount ? ' · ' + man(r.amount) : ''}${r.maturity_on ? ' · 만기 ' + fmtD(r.maturity_on) : ''}`; body = r.memo; }
+    let del = '';
+    if (spec.t === 'a') { meta = `${hm(new Date(r.occurred_at))} · ${esc(r.kind)}${r.outcome ? ` · <b>${esc(r.outcome)}</b>` : ''}${r.contact_person ? ' · ' + esc(r.contact_person) : ''}`; body = r.summary; del = delBtn('act', r.id, r.company_id, `${c.name || ''} · ${fmtDT(r.occurred_at)} · ${r.kind}`); }
+    else if (spec.t === 'd') { meta = `<b>${esc(r.kind)}</b>${r.product ? ' · ' + esc(r.product) : ''}${r.amount ? ' · ' + man(r.amount) : ''}${r.maturity_on ? ' · 만기 ' + fmtD(r.maturity_on) : ''}`; body = r.memo; del = delBtn('deal', r.id, r.company_id, `${c.name || ''} · ${fmtD(r.closed_on)} · ${r.kind}`); }
     else { meta = `<span class="${dueCls(r.due_at)}">${hm(new Date(r.due_at))} (${rel(r.due_at)})</span>`; body = r.note; }
     const who = spec.u ? '' : memberBadge(spec.t === 'f' ? r.owner : r.user_id);
-    return `${head}<a class="list-row" href="#/c/${c.id}"><div class="t">${esc(c.name || '(삭제된 기업)')} ${c.stage ? stageBadge(c.stage) : ''} ${who}</div><div class="d">${meta}</div>${body ? `<div class="d" style="white-space:pre-wrap;color:var(--ink)">${esc(body)}</div>` : ''}</a>`;
+    return `${head}<a class="list-row" href="#/c/${c.id}"><div class="t">${del}${esc(c.name || '(삭제된 기업)')} ${c.stage ? stageBadge(c.stage) : ''} ${who}</div><div class="d">${meta}</div>${body ? `<div class="d" style="white-space:pre-wrap;color:var(--ink)">${esc(body)}</div>` : ''}</a>`;
   }).join('') : '<div class="empty">기록이 없습니다.</div>';
 }
 
@@ -310,7 +327,7 @@ async function renderToday() {
     `<div class="card"><h3>영업 단계 현황<span class="cnt">총 ${(total === 1 && !sc.length ? 0 : total).toLocaleString()}개사</span></h3><div class="bars">${STAGES.map((s) =>
       `<a class="bar" href="#/list" data-stage="${s}" style="color:inherit"><span>${s}</span><span class="track"><span class="fill" style="display:block;width:${Math.max((scm[s] || 0) / total * 100, scm[s] ? 1.5 : 0)}%"></span></span><span class="muted" style="text-align:right">${(scm[s] || 0).toLocaleString()}</span></a>`).join('')}</div></div>` +
     `<div class="card"><h3>최근 활동</h3>${recent.length ? recent.map((a) =>
-      `<a class="list-row" href="#/c/${a.company_id}"><div class="t">${esc(a.companies?.name)} <span class="badge">${esc(a.kind)}</span> ${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ''} ${memberBadge(a.user_id)}</div>
+      `<a class="list-row" href="#/c/${a.company_id}"><div class="t">${delBtn('act', a.id, a.company_id, `${a.companies?.name || ''} · ${fmtDT(a.occurred_at)} · ${a.kind}`)}${esc(a.companies?.name)} <span class="badge">${esc(a.kind)}</span> ${a.outcome ? `<span class="badge">${esc(a.outcome)}</span>` : ''} ${memberBadge(a.user_id)}</div>
       <div class="d ellip">${fmtDT(a.occurred_at)} · ${esc(a.summary || '')}</div></a>`).join('') : '<div class="muted">아직 기록이 없습니다. 기업 탭에서 회사를 골라 첫 통화를 기록해 보세요.</div>'}</div>`;
   $$('[data-log]').forEach((b) => (b.onclick = () => openActivity(+b.dataset.log)));
   $$('[data-stage]').forEach((a) => (a.onclick = () => { Object.assign(S.list, { stage: a.dataset.stage, rows: [] }); }));
@@ -474,7 +491,7 @@ async function renderCompany(id) {
   $('#editph').onclick = () => openCompanyEdit(c, 'phone');
   $$('[data-donefu]').forEach((b) => (b.onclick = async () => { must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', b.dataset.donefu)); toast('완료'); rerender(); }));
   $$('[data-editfu]').forEach((b) => (b.onclick = () => openFollowup(id, fus.find((f) => f.id === +b.dataset.editfu))));
-  $$('[data-delact]').forEach((b) => (b.onclick = async () => { if (confirm('이 기록을 삭제할까요?')) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); await syncLast(id); rerender(); } }));
+  $$('[data-delact]').forEach((b) => (b.onclick = async () => { const x = acts.find((v) => v.id === +b.dataset.delact); if (confirm(`이 활동 기록을 삭제할까요?\n\n${fmtDT(x.occurred_at)} · ${x.kind}\n${(x.summary || '').slice(0, 60)}\n\n삭제하면 되돌릴 수 없습니다.`)) { must(await sb.from('activities').delete().eq('id', b.dataset.delact)); await syncLast(id); rerender(); } }));
   $$('[data-editact]').forEach((b) => (b.onclick = () => openActivity(id, { edit: acts.find((a) => a.id === +b.dataset.editact) })));
   $$('[data-editdeal]').forEach((b) => (b.onclick = () => openDeal(id, c.stage, deals.find((d) => d.id === +b.dataset.editdeal))));
   $('#keyman').onclick = () => openKeyman(c);
@@ -622,7 +639,8 @@ function openActivityEdit(companyId, a) {
     <label>통화 상대</label><input id="cp" value="${esc(a.contact_person || '')}" placeholder="예: 김OO 재무팀장">
     <label>내용 (직접 고칠 수 있습니다)</label><textarea id="sm">${esc(a.summary || '')}</textarea>
     <label>덧붙일 내용 (저장하면 오늘 날짜와 함께 아래에 추가)</label><textarea id="ad2" style="min-height:70px" placeholder="예: 오후에 재무팀장이 회신 — 다음 주 미팅 가능"></textarea>
-    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>
+    <div style="text-align:center;margin-top:10px"><button class="linkbtn" data-delrec="act" data-id="${a.id}" data-cid="${companyId}" data-what="${esc(`${fmtDT(a.occurred_at)} · ${a.kind}`)}">이 기록 삭제</button></div>`, (p) => {
     $('#save', p).onclick = async () => {
       const add = $('#ad2', p).value.trim();
       let summary = $('#sm', p).value.trim();
