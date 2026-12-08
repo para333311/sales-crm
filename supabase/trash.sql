@@ -76,3 +76,6 @@ begin
 end $$;
 revoke all on function public.restore_trash(bigint) from public, anon;
 grant execute on function public.restore_trash(bigint) to authenticated;
+
+-- 서버 스크립트(알림 등)·점검용 권한
+grant all on public.trash to service_role;
