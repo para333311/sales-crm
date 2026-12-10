@@ -1,5 +1,6 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { renderJournal } from './journal.js';
+import { buildReport, reportFileName } from './export.js';
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
@@ -360,6 +361,20 @@ function openHolding(companyId, h = null) {
       toast('저장했습니다'); closeSheet(); rerender();
     };
   });
+}
+
+// ───────── 자료 내보내기 (앱 권한 없는 동료에게 전달) ─────────
+async function exportReport(c, acts, fus, hold) {
+  if (!confirm(`${c.name} 자료를 HTML 파일로 만듭니다.\n\n고객 카드·보유자산·접촉 이력·할 일이 들어갑니다.\n사내 동료에게만 전달해 주세요.`)) return;
+  const names = Object.fromEntries(S.members.map((m) => [m.user_id, m.name]));
+  const html = buildReport({ c, acts, fus, hold, names, author: S.me?.name || '' });
+  const name = reportFileName(c), file = new File([html], name, { type: 'text/html' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+  } catch (e) { if (e?.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('파일을 내려받았습니다');
 }
 
 // ───────── 미팅 정리 붙여넣기 ─────────
@@ -902,7 +917,7 @@ async function renderCompany(id) {
       </div>
       <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}<div style="text-align:right"><button type="button" class="linkbtn" id="editph">전화번호 수정</button></div></div>
       <div class="btns"><button class="btn" id="log">＋ 통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
-      <div class="btns" style="margin-top:6px"><button class="btn sec" id="paste">미팅 정리 붙여넣기</button></div>
+      <div class="btns" style="margin-top:6px"><button class="btn sec" id="paste">미팅 정리 붙여넣기</button><button class="btn sec" id="export">자료 내보내기</button></div>
       ${acts.length ? `<div class="muted" style="margin-top:8px">지금까지 ${actSummary(acts)}</div>` : ''}
     </div>
     ${fus.length ? `<div class="card next-box"><h3>다음 연락</h3>${fus.map((f) => `<div class="item"><div class="grow"><div class="t ${dueCls(f.due_at)}">${fmtDT(f.due_at)} (${rel(f.due_at)})</div><div class="d">${esc(f.note || '')} ${memberBadge(f.owner)}</div></div>
@@ -943,6 +958,7 @@ async function renderCompany(id) {
   $('#keyman').onclick = () => openKeyman(c);
   $('#cardEd').onclick = () => openCard(c);
   $('#paste').onclick = () => openPaste(id);
+  $('#export').onclick = () => exportReport(c, acts, [...fus, ...fusDone], hold);
   if (holdOK) $('#holdAdd').onclick = () => openHolding(id);
   $$('[data-edhold]').forEach((b) => (b.onclick = () => openHolding(id, hold.find((h) => h.id === +b.dataset.edhold))));
   $$('[data-deldeal]').forEach((b) => (b.onclick = () => { const x = deals.find((v) => v.id === +b.dataset.deldeal); delRecord('deal', x.id, id, `${fmtD(x.closed_on)} · ${x.kind}${x.product ? ' · ' + x.product : ''}`); }));
