@@ -407,7 +407,7 @@ async function renderToday() {
     return `<div class="item"><div class="grow"><a href="#/c/${c.id}" class="t">${esc(c.name)}</a> ${gradeBadge(c.grade)} ${memberBadge(f.owner)}
       <div class="d"><span class="${dueCls(f.due_at)}">${rel(f.due_at)} ${hm(new Date(f.due_at))}</span>${f.note ? ' · ' + esc(f.note) : ''}</div></div>
       <div class="row">${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}
-      <button class="btn sm sec" data-log="${c.id}">기록</button></div></div>`;
+      <button class="btn sm sec" data-log="${c.id}">기록</button><button class="btn sm sec" data-editrec="fu" data-id="${f.id}">수정</button></div></div>`;
   };
   const sec = (title, arr, emptyMsg) => `<div class="card"><h3>${title}<span class="cnt">${arr.length}건</span></h3>${arr.length ? arr.map(fuItem).join('') : `<div class="muted">${emptyMsg}</div>`}</div>`;
   const total = sc.reduce((a, r) => a + +r.n, 0) || 1, scm = Object.fromEntries(sc.map((r) => [r.stage, +r.n]));
@@ -677,7 +677,7 @@ function nextBlock(due, owner, note = '', optional = true) {
   const d = due ? new Date(due) : null;
   return `<label>다음 연락${optional ? ' (선택)' : ''}</label>${chips('nx', NEXT, '')}
     <div class="two" style="margin-top:8px"><input type="date" id="nd" value="${d ? ymd(d) : ''}"><input type="time" id="nt" value="${d ? hm(d) : '10:00'}" step="600"></div>
-    <div class="two" style="margin-top:8px"><input id="nn" placeholder="메모 (예: 대표님 출장 후 재연락)" value="${esc(note)}"><select id="no">${memberOpts(owner || S.me.user_id)}</select></div>
+    <div class="two" style="margin-top:8px"><input id="nn" placeholder="예약 메모 — 일정에 표시 (예: 대표님 출장 후 재연락)" value="${esc(note)}"><select id="no">${memberOpts(owner || S.me.user_id)}</select></div>
     <div class="muted" style="margin-top:6px">전날 18시와 당일 아침 8시 30분에 푸시 알림이 갑니다.</div>`;
 }
 function bindNext(p) {
@@ -766,13 +766,18 @@ function openActivityEdit(companyId, a) {
 // ───────── 다음 연락 예약 ─────────
 function openFollowup(companyId, fu = null, owner = null) {
   openSheet(`<h2>${fu ? '연락 예약 변경' : '다음 연락 예약'}</h2>${nextBlock(fu?.due_at, fu ? fu.owner : owner, fu?.note || '', false)}
-    <div class="btns">${fu ? '<button class="btn warn" id="del">예약 삭제</button>' : '<button class="btn sec" data-close>취소</button>'}<button class="btn" id="save">저장</button></div>`, (p) => {
+    <div class="btns">${fu ? '<button class="btn warn" id="del">예약 삭제</button><button class="btn ok" id="done">완료</button>' : '<button class="btn sec" data-close>취소</button>'}<button class="btn" id="save">저장</button></div>
+    ${fu ? '<div class="muted" style="margin-top:8px">예약 메모를 지우고 저장하면 일정·오늘 화면에서도 사라집니다. 회사 메모와는 따로 저장됩니다.</div>' : ''}`, (p) => {
     bindNext(p);
     $('#save', p).onclick = async () => {
       const nx = readNext(p); if (!nx) { toast('날짜를 골라 주세요'); return; }
       if (fu) must(await sb.from('followups').update(nx).eq('id', fu.id));
       else must(await sb.from('followups').insert({ company_id: companyId, ...nx }));
       toast(`예약: ${fmtDT(nx.due_at)}`); closeSheet(); rerender();
+    };
+    if (fu) $('#done', p).onclick = async () => {
+      must(await sb.from('followups').update({ done: true, done_at: new Date().toISOString() }).eq('id', fu.id));
+      toast('완료 처리했습니다'); closeSheet(); rerender();
     };
     if (fu) $('#del', p).onclick = () => delRecord('fu', fu.id, companyId, `${fmtDT(fu.due_at)} 연락 예약${fu.note ? ' · ' + fu.note : ''}`);
   });
@@ -900,7 +905,7 @@ async function renderPlan() {
     <div class="card">${keys.length ? keys.map((k) => `<div class="date-h">${k === 'over' ? '<span class="due-over">기한 지남</span>' : `${fmtD(k)} · ${rel(k)}`}</div>${groups[k].map((f) => {
       const c = f.companies || {}, p = firstPhone(c.direct_phone || c.phone);
       return `<div class="item"><div class="grow"><a class="t" href="#/c/${c.id}">${esc(c.name)}</a> ${stageBadge(c.stage)} ${memberBadge(f.owner)}<div class="d">${k === 'over' ? fmtDT(f.due_at) : hm(new Date(f.due_at))}${f.note ? ' · ' + esc(f.note) : ''}</div></div>
-        ${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}<button class="btn sm sec" data-log="${c.id}">기록</button></div>`;
+        ${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}<button class="btn sm sec" data-log="${c.id}">기록</button><button class="btn sm sec" data-editrec="fu" data-id="${f.id}">수정</button></div>`;
     }).join('')}`).join('') : '<div class="empty">이 기간에 예약된 연락이 없습니다.</div>'}</div>`;
   $('#prev').onclick = () => { S.planFrom = Math.max(0, S.planFrom - 14); rerender(); };
   $('#nextp').onclick = () => { S.planFrom += 14; rerender(); };
