@@ -225,8 +225,8 @@ const drill = (spec) => ` data-drill="${esc(JSON.stringify(spec))}" role="button
 let lastDrill = null;
 // 기록 삭제 (활동·성사) — 어느 화면에서든 같은 확인 절차
 const delBtn = (t, id, cid, what) => `<button class="btn sm sec rowdel" data-delrec="${t}" data-id="${id}" data-cid="${cid || ''}" data-what="${esc(what)}">삭제</button>`;
-const TBL = { act: 'activities', deal: 'deals', fu: 'followups' };
-const TBL_LABEL = { activities: '활동 기록', deals: '성사 기록', followups: '연락 예약', companies: '기업' };
+const TBL = { act: 'activities', deal: 'deals', fu: 'followups', hold: 'holdings' };
+const TBL_LABEL = { activities: '활동 기록', deals: '성사 기록', followups: '연락 예약', holdings: '보유자산', companies: '기업' };
 async function delRecord(t, id, cid, what) {
   const tbl = TBL[t], label = TBL_LABEL[tbl];
   const keep = (await trashReady()) ? '지워도 30일 동안 휴지통(설정 → 휴지통)에서 복구할 수 있습니다.' : '지워도 30일 동안 이 기기의 휴지통(설정 → 휴지통)에서 복구할 수 있습니다.';
@@ -252,6 +252,333 @@ async function openEditRec(t, id) {
     else if (t === 'fu') { const f = must(await sb.from('followups').select('*').eq('id', id).single()); S.afterSave = from; openFollowup(f.company_id, f); }
     else { const a = must(await sb.from('activities').select('*').eq('id', id).single()); S.afterSave = from; openActivityEdit(a.company_id, a); }
   } catch { /* must()가 안내 */ }
+}
+
+// ───────── 고객 카드·보유자산·히스토리 (supabase/card.sql) ─────────
+const CARD_F = [
+  ['decision', '의사결정 구조', '예: 김OO 실장 키맨 (자금 담당, 대표 직보)\n대표 결정권, 금융사 대면 기피'],
+  ['situation', '회사 상황', '예: 내년 선계약 0건, 신축 공실\n환율 하락으로 달러 환전 보류'],
+  ['needs', '니즈·공략', '예: 1~2년 단중기 운용, 달러 파킹\nKP물·시장 정보 제공이 명분'],
+];
+const CUR = [['원화', 'KRW'], ['달러', 'USD'], ['유로', 'EUR'], ['엔', 'JPY'], ['위안', 'CNY']];
+const CUR_NAME = { USD: '달러', EUR: '유로', JPY: '엔', CNY: '위안' };
+const curAmt = (amt, cur) => (amt == null || amt === '' ? '' : !cur || cur === 'KRW' ? man(amt) : `${(+amt).toLocaleString()}만 ${CUR_NAME[cur] || cur}`);
+const dday = (d) => { const n = dayDiff(d); return n === 0 ? 'D-day' : n > 0 ? `D-${n}` : `만기 ${-n}일 지남`; };
+const holdText = (h) => [h.institution, h.product, curAmt(h.amount, h.currency), h.rate != null ? `${h.rate}%` : '', h.maturity_on ? `만기 ${fmtD(h.maturity_on)}` : ''].filter(Boolean).join(' · ');
+const LOG_LABEL = {
+  stage: '영업 단계', keyman: '키맨', brokers: '거래 금융사', account_status: '계좌 여부',
+  'card.decision': '의사결정 구조', 'card.situation': '회사 상황', 'card.needs': '니즈·공략',
+  'holding.insert': '보유자산 추가', 'holding.update': '보유자산 변경', 'holding.delete': '보유자산 삭제',
+};
+async function holdReady() {
+  if (S.holdOK === undefined) { const r = await sb.from('holdings').select('id').limit(1); S.holdOK = !r.error; }
+  return S.holdOK;
+}
+const softRows = async (q) => { const r = await q; return r.error ? [] : r.data || []; };
+const cut = (s, n = 120) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + '…' : s; };
+
+function customerCards(c, hold, holdOK) {
+  const cd = c.card || {}, filled = CARD_F.filter(([k]) => cd[k]);
+  const cardHtml = `<div class="card"><h3>고객 카드<button class="btn sm sec right" id="cardEd">${filled.length || c.brokers ? '수정' : '입력'}</button></h3>
+    ${filled.length || c.brokers ? `<div class="kv pre">${c.brokers ? `<div class="k">거래 금융사</div><div class="v">${esc(c.brokers)}</div>` : ''}${filled.map(([k, l]) => `<div class="k">${l}</div><div class="v">${esc(cd[k])}</div>`).join('')}</div>`
+      : '<div class="muted">거래 금융사·의사결정 구조·회사 상황·니즈를 정리해 두는 칸입니다.<br>바뀐 내용은 날짜와 함께 아래 기록에 남습니다.</div>'}</div>`;
+  const rows = hold.map((h) => {
+    const n = h.maturity_on ? dayDiff(h.maturity_on) : null;
+    const cls = n == null ? '' : n < 0 ? 'due-over' : n <= 30 ? 'due-today' : '';
+    return `<div class="item"><div class="grow"><div class="t">${h.key ? '<span class="badge hk">핵심</span> ' : ''}${h.needs_check ? '<span class="badge hc">확인필요</span> ' : ''}${esc(h.institution || '')} ${esc(h.product || '')}</div>
+      <div class="d">${[curAmt(h.amount, h.currency), h.rate != null ? `${h.rate}%` : ''].filter(Boolean).map(esc).join(' · ')}${h.maturity_on ? ` · 만기 ${fmtD(h.maturity_on)} <b class="${cls}">${dday(h.maturity_on)}</b>` : ''}</div>
+      ${h.memo ? `<div class="d" style="white-space:pre-wrap">${esc(h.memo)}</div>` : ''}</div>
+      <button class="btn sm sec" data-edhold="${h.id}">수정</button></div>`;
+  }).join('');
+  const holdHtml = `<div class="card"><h3>보유자산·만기<span class="cnt">${hold.length ? hold.length + '건' : ''}</span><button class="btn sm sec right" id="holdAdd"${holdOK ? '' : ' disabled'}>추가</button></h3>
+    ${!holdOK ? '<div class="muted">SQL(supabase/card.sql)을 한 번 실행하면 켜집니다.</div>'
+      : rows || '<div class="muted">다른 금융사에 있는 예금·채권·외화 등을 적어 두면,<br>만기 30일·7일·1일 전에 알림이 갑니다.<br>핵심 기회는 60일 전부터 알립니다.</div>'}</div>`;
+  return cardHtml + holdHtml;
+}
+
+function historyItems(logs, fusDone) {
+  return [
+    ...fusDone.map((f) => ({ t: f.done_at, html: `<div class="tl-item log"><div class="h">${fmtDT(f.done_at)} · 할 일 완료 ${memberBadge(f.owner)}</div><div class="b">${esc(f.note || '연락 예약')} (기한 ${fmtD(f.due_at)})</div></div>` })),
+    ...logs.map((l) => {
+      const lab = LOG_LABEL[l.field] || l.field;
+      const fx = (v) => String(v ?? '').replace(/([\d.]+)만 KRW/g, (_, n) => man(+n)).replace(/([\d.]+)만 ([A-Z]{3})/g, (_, n, c) => curAmt(+n, c));
+      l = { ...l, old_val: l.field.startsWith('holding.') ? fx(l.old_val) : l.old_val, new_val: l.field.startsWith('holding.') ? fx(l.new_val) : l.new_val };
+      const body = l.field === 'holding.insert' ? esc(l.new_val) : l.field === 'holding.delete' ? `<s>${esc(l.old_val)}</s>`
+        : `${l.old_val ? `<span class="old">이전: ${esc(cut(l.old_val))}</span>\n` : ''}${l.new_val ? `→ ${esc(cut(l.new_val, 300))}` : '→ (비움)'}`;
+      return { t: l.changed_at, html: `<div class="tl-item log"><div class="h">${fmtDT(l.changed_at)} · ${esc(lab)} ${memberBadge(l.changed_by)}</div><div class="b">${body}</div></div>` };
+    }),
+  ];
+}
+
+function openCard(c) {
+  if (!('card' in c)) { toast('SQL(supabase/card.sql)을 먼저 실행해 주세요'); return; }
+  const cd = c.card || {};
+  openSheet(`<h2>고객 카드</h2><div class="sub">${esc(c.name)} · 바뀐 내용은 날짜와 함께 기록에 남습니다</div>
+    <label>거래 금융사</label><input id="cbk" value="${esc(c.brokers || '')}" placeholder="예: 하나증권 (주거래)">
+    ${CARD_F.map(([k, l, ph]) => `<label>${l}</label><textarea data-ck="${k}" style="min-height:76px" placeholder="${esc(ph)}">${esc(cd[k] || '')}</textarea>`).join('')}
+    <div class="muted" style="margin-top:6px">계좌번호·주민번호 등 개인정보는 적지 마세요.</div>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
+    $('#save', p).onclick = async () => {
+      const card = { ...cd };
+      $$('[data-ck]', p).forEach((t) => { const v = t.value.trim(); if (v) card[t.dataset.ck] = v; else delete card[t.dataset.ck]; });
+      must(await sb.from('companies').update({ card: Object.keys(card).length ? card : null, brokers: $('#cbk', p).value.trim() || null }).eq('id', c.id));
+      toast('저장했습니다'); closeSheet(); rerender();
+    };
+  });
+}
+
+function openHolding(companyId, h = null) {
+  const cb = (id, on, label) => `<label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="${id}"${on ? ' checked' : ''} style="width:auto"> ${label}</label>`;
+  openSheet(`<h2>${h ? '보유자산 수정' : '보유자산 추가'}</h2><div class="sub">다른 금융사에 있는 자금 · 만기 30일·7일·1일 전 알림</div>
+    <div class="two"><div><label>금융사</label><input id="hi" value="${esc(h?.institution || '')}" placeholder="예: 하나증권"></div><div><label>상품</label><input id="hp" value="${esc(h?.product || '')}" placeholder="예: 외화채, 정기예금"></div></div>
+    <label>통화</label>${chips('hc', CUR, h?.currency || 'KRW')}
+    <div class="two"><div><label id="hal">금액</label><input id="ha" type="number" inputmode="decimal" step="any" value="${h?.amount ?? ''}"></div><div><label>금리 (연 %)</label><input id="hr" type="number" inputmode="decimal" step="0.01" value="${h?.rate ?? ''}"></div></div>
+    <div id="hav" class="muted"></div>
+    <label>만기일</label><input id="hm" type="date" value="${h?.maturity_on || ''}">
+    ${cb('hk', h?.key, '핵심 기회 (만기 60일 전부터 알림)')}
+    ${cb('hn', h?.needs_check, '확인 필요 (상품명·만기일 등 아직 미확인)')}
+    <label>메모</label><textarea id="hmm" style="min-height:64px" placeholder="예: 월 이자 세후 680만원대, 만기 후 재예치 미정">${esc(h?.memo || '')}</textarea>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>
+    ${h ? `<div style="text-align:center;margin-top:10px"><button class="linkbtn" data-delrec="hold" data-id="${h.id}" data-cid="${companyId}" data-what="${esc(holdText(h))}">이 자산 삭제</button></div>` : ''}`, (p) => {
+    const sync = () => {
+      const cur = chipVal(p, 'hc') || 'KRW';
+      $('#hal', p).textContent = cur === 'KRW' ? '금액 (만원)' : `금액 (만 ${CUR_NAME[cur] || cur})`;
+      $('#ha', p).placeholder = cur === 'KRW' ? '예: 200000 = 20억' : '예: 500 = 500만';
+      $('#hav', p).textContent = curAmt($('#ha', p).value, cur);
+    };
+    sync(); $('[data-chips="hc"]', p).addEventListener('pick', sync); $('#ha', p).oninput = sync;
+    $('#save', p).onclick = async () => {
+      const num = (v) => (v === '' ? null : +v);
+      const row = {
+        institution: $('#hi', p).value.trim() || null, product: $('#hp', p).value.trim() || null, currency: chipVal(p, 'hc') || 'KRW',
+        amount: num($('#ha', p).value), rate: num($('#hr', p).value), maturity_on: $('#hm', p).value || null,
+        key: $('#hk', p).checked, needs_check: $('#hn', p).checked, memo: $('#hmm', p).value.trim() || null,
+      };
+      if (!row.institution && !row.product) { toast('금융사나 상품을 적어 주세요'); return; }
+      if (h) must(await sb.from('holdings').update(row).eq('id', h.id));
+      else must(await sb.from('holdings').insert({ company_id: companyId, ...row }));
+      toast('저장했습니다'); closeSheet(); rerender();
+    };
+  });
+}
+
+// ───────── 미팅 정리 붙여넣기 ─────────
+const AI_PROMPT = `아래 미팅 정리본(또는 녹음 원문)을 영업노트 입력 양식으로 바꿔줘.
+규칙
+- [ ] 제목과 항목 이름(일시:, 유형: 등)은 그대로 둔다.
+- 모르는 칸은 비워 둔다. 추측해서 채우지 않는다.
+- 녹음 원문과 다르거나 확실하지 않은 숫자·상품명·날짜는 보유자산 표시 칸에 '확인'을 적는다.
+- 금액은 20억, 500만불처럼 단위를 붙인다.
+- 날짜는 2026-12-15 형식으로 쓴다. 만기를 연·월만 알면 2027-02처럼 쓴다.
+- 기한이 정해지지 않은 할 일은 기한 칸에 '수시'라고 쓴다.
+- 계좌번호·주민번호는 넣지 않는다.
+- 양식 밖의 설명은 붙이지 않는다.
+
+[접촉]
+일시:
+유형: (전화/방문/미팅/DM/문자/이메일/세미나 중 하나)
+상대:
+결과:
+내용: (회사 상황, 제시 상품·조건, 고객 반응, 전달한 것을 한 줄씩)
+
+[고객카드]
+거래 금융사:
+키맨: (이름 직함, 역할, 부재 일정)
+의사결정:
+회사 상황:
+니즈·공략:
+
+[보유자산]
+금융사 | 상품 | 금액 | 금리(%) | 만기 | 표시(핵심/확인) | 메모
+
+[할일]
+기한 | 할 일
+
+---- 정리본 ----
+`;
+
+const SEC_ALIAS = { 접촉: 'act', 접촉기록: 'act', 고객카드: 'card', 고객: 'card', 보유자산: 'hold', 자산: 'hold', '자산·만기': 'hold', 할일: 'todo', '할 일': 'todo' };
+const ACT_KEYS = { 일시: 'at', 유형: 'kind', 상대: 'person', 결과: 'outcome', 내용: 'summary' };
+const CARD_KEYS = { '거래 금융사': 'brokers', 거래금융사: 'brokers', 금융사: 'brokers', 키맨: 'keyman', 의사결정: 'decision', '의사결정 구조': 'decision', '회사 상황': 'situation', 회사상황: 'situation', '니즈·공략': 'needs', 니즈: 'needs', 공략: 'needs' };
+
+function parseAmt(s) {
+  s = String(s || '').replace(/[,\s]/g, '');
+  if (!s) return { amount: null, currency: 'KRW' };
+  const currency = /불|달러|\$|USD/i.test(s) ? 'USD' : /유로|EUR|€/i.test(s) ? 'EUR' : /엔|JPY|¥/i.test(s) ? 'JPY' : /위안|CNY/i.test(s) ? 'CNY' : 'KRW';
+  const U = { 억: 10000, 천만: 1000, 백만: 100, 만: 1, 천: 0.1 };
+  let sum = 0, hasUnit = false, any = false;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)(억|천만|백만|만|천)?/g)) { any = true; if (m[2]) hasUnit = true; sum += +m[1] * (m[2] ? U[m[2]] : 1); }
+  if (!any) return { amount: null, currency };
+  if (!hasUnit && /원|불|달러|\$|USD|유로|엔|위안/i.test(s)) sum /= 10000; // 단위 없는 원·달러 금액 → 만 단위
+  return { amount: Math.round(sum * 100) / 100, currency };
+}
+function parseYmd(s, now = new Date()) {
+  s = String(s || '').trim().replace(/\./g, '-').replace(/\//g, '-');
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return { date: `${m[1]}-${pad(+m[2])}-${pad(+m[3])}` };
+  m = s.match(/^(\d{1,2})-(\d{1,2})$/);
+  if (m) return { date: `${now.getFullYear()}-${pad(+m[1])}-${pad(+m[2])}` };
+  m = s.match(/^(\d{4})(?:-(\d{1,2}))?$/);
+  if (m) return { partial: m[2] ? `${m[1]}-${pad(+m[2])}` : m[1] };
+  return {};
+}
+function parseMeeting(text) {
+  const out = { act: {}, card: {}, hold: [], todo: [], warn: [] };
+  let sec = null, key = null;
+  const put = (obj, k, v) => { obj[k] = obj[k] ? obj[k] + '\n' + v : v; };
+  for (const raw of String(text).replace(/\r/g, '').split('\n')) {
+    const line = raw.trim();
+    const h = line.match(/^\[(.+?)\]$/);
+    if (h) { sec = SEC_ALIAS[h[1].replace(/\s+/g, ' ').trim()] || SEC_ALIAS[h[1].replace(/\s/g, '')] || null; key = null; continue; }
+    if (!sec || /^-{3,}/.test(line)) continue;
+    if (sec === 'act' || sec === 'card') {
+      const keys = sec === 'act' ? ACT_KEYS : CARD_KEYS, obj = out[sec];
+      const m = line.match(/^([가-힣·\s]{1,10}?)\s*[:：]\s*(.*)$/);
+      if (m && keys[m[1].trim()]) { key = keys[m[1].trim()]; if (m[2].trim() && !/^\(.*\)$/.test(m[2].trim())) put(obj, key, m[2].trim()); continue; }
+      if (key && line) put(obj, key, line);
+      continue;
+    }
+    if (!line.includes('|')) continue;
+    const cells = line.replace(/^[-*•]\s*/, '').split('|').map((x) => x.trim());
+    if (sec === 'hold') {
+      if (/금융사/.test(cells[0]) && /상품/.test(cells[1] || '')) continue;
+      const [inst, prod, amt, rate, mat, flag, ...memo] = cells;
+      const a = parseAmt(amt), fuzzy = /대|~|약|이상|이하|내외|정도/.test(rate || '');
+      const r = fuzzy ? NaN : parseFloat(String(rate || '').replace(/[^\d.]/g, ''));
+      const d = parseYmd(mat), memos = [memo.join(' | ').trim()].filter(Boolean);
+      if (fuzzy) memos.unshift(`금리 ${rate}`);
+      let check = /확인/.test(flag || '');
+      if (d.partial) { memos.unshift(`만기 ${d.partial} (정확한 날짜 확인 필요)`); check = true; }
+      else if (mat && !d.date) memos.unshift(`만기: ${mat}`);
+      out.hold.push({ institution: inst || null, product: prod || null, currency: a.currency, amount: a.amount, rate: Number.isFinite(r) ? r : null,
+        maturity_on: d.date || null, key: /핵심/.test(flag || ''), needs_check: check, memo: memos.join('\n') || null, _matUnsure: !!d.partial });
+    } else if (sec === 'todo') {
+      if (/기한/.test(cells[0]) && /할/.test(cells[1] || '')) continue;
+      const [when, ...rest] = cells, note = rest.join(' ').trim();
+      if (!note) continue;
+      const d = parseYmd(when), mm = String(when || '').match(/(\d{1,2})월\s*(초|상순|중순|중|말|하순)?/);
+      if (d.date) out.todo.push({ date: d.date, note, guess: false });
+      else if (mm) {
+        const now = new Date(), mo = +mm[1] - 1, day = { 초: 5, 상순: 5, 중순: 15, 중: 15, 말: 25, 하순: 25 }[mm[2]] || 1;
+        const y = mo < now.getMonth() ? now.getFullYear() + 1 : now.getFullYear();
+        out.todo.push({ date: ymd(new Date(y, mo, day)), note: `${note} (기한: ${when})`, guess: true });
+      }
+      else out.todo.push({ date: ymd(addDays(sod(), /수시/.test(when) ? 14 : 7)), note: when && !/수시/.test(when) ? `${note} (기한: ${when})` : `${note}${/수시/.test(when) ? ' (수시)' : ''}`, guess: true });
+    }
+  }
+  const a = out.act;
+  if (a.at) {
+    const m = a.at.replace(/[./]/g, '-').match(/(?:(\d{4})-)?(\d{1,2})-(\d{1,2})(?:\D+(\d{1,2}):(\d{2}))?/);
+    if (m) a.when = new Date(+(m[1] || new Date().getFullYear()), +m[2] - 1, +m[3], +(m[4] || 9), +(m[5] || 0));
+    else out.warn.push(`일시 "${a.at}"를 읽지 못해 지금 시각으로 넣습니다.`);
+  }
+  if (a.kind && !KINDS.includes(a.kind)) { out.warn.push(`유형 "${a.kind}"는 목록에 없어 '미팅'으로 넣습니다.`); a.kind = '미팅'; }
+  if (a.outcome && !OUTCOMES.includes(a.outcome)) { a.summary = `결과: ${a.outcome}${a.summary ? '\n' + a.summary : ''}`; a.outcome = null; }
+  return out;
+}
+
+async function openPaste(companyId) {
+  const [c, holdOK] = await Promise.all([sb.from('companies').select('*').eq('id', companyId).single().then(must), holdReady()]);
+  openSheet(`<h2>미팅 정리 붙여넣기</h2><div class="sub">${esc(c.name)} · 붙여넣은 글은 이 기기 안에서만 나눠지고, 외부로 보내지 않습니다</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm sec" id="cpp">AI 정리 양식 복사</button><span class="muted">녹음 정리본과 함께 AI에게 주면 이 양식으로 바꿔 줍니다</span></div>
+    <textarea id="pt" style="min-height:220px;margin-top:8px" placeholder="[접촉]&#10;일시: 2026-12-09 14:00&#10;유형: 방문&#10;…&#10;&#10;[보유자산]&#10;하나증권 | 정기예금 | 20억 | | 2027-02 | 핵심,확인 | 월 이자 세후 680만원대&#10;&#10;[할일]&#10;2026-12-15 | 세미나 PDF 메일"></textarea>
+    <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="go">나눠 보기</button></div>`, (p) => {
+    $('#cpp', p).onclick = async () => { try { await navigator.clipboard.writeText(AI_PROMPT); toast('양식을 복사했습니다'); } catch { $('#pt', p).value = AI_PROMPT; toast('복사가 막혀 아래 칸에 넣었습니다'); } };
+    $('#go', p).onclick = async () => {
+      const r = parseMeeting($('#pt', p).value);
+      if (!Object.keys(r.act).length && !Object.keys(r.card).length && !r.hold.length && !r.todo.length) { toast('[접촉] [고객카드] [보유자산] [할일] 제목을 찾지 못했습니다'); return; }
+      const hold = holdOK ? must(await sb.from('holdings').select('*').eq('company_id', companyId)) : [];
+      openPastePreview(c, r, hold, holdOK);
+    };
+  });
+}
+
+function openPastePreview(c, r, hold, holdOK) {
+  const a = r.act, cd = c.card || {}, cardOK = 'card' in c;
+  const nk = (x) => String(x || '').replace(/\s/g, '').toLowerCase();
+  const items = [];
+  const box = (i, on, html, extra = '') => `<label class="pv"><input type="checkbox" data-pv="${i}"${on ? ' checked' : ''}${extra}><div>${html}</div></label>`;
+  let html = '';
+  if (Object.keys(a).length) {
+    items.push({ t: 'act' });
+    html += `<h3 class="pvh">접촉 기록 1건</h3>` + box(0, true, `<b>${fmtDT(a.when || new Date())} · ${esc(a.kind || '미팅')}${a.outcome ? ' · ' + esc(a.outcome) : ''}${a.person ? ' · ' + esc(a.person) : ''}</b><div class="d">${esc(a.summary || '')}</div>`);
+  }
+  const cardRows = [];
+  for (const [k, v] of Object.entries(r.card)) {
+    const label = k === 'brokers' ? '거래 금융사' : k === 'keyman' ? '키맨' : CARD_F.find((f) => f[0] === k)[1];
+    const old = k === 'brokers' ? c.brokers : k === 'keyman' ? c.keyman : cd[k];
+    if ((old || '') === v) continue;
+    const blocked = !cardOK && !['brokers', 'keyman'].includes(k);
+    items.push({ t: 'card', k, v });
+    cardRows.push(box(items.length - 1, !blocked, `<b>${label}</b>${blocked ? ' <span class="muted">(SQL 실행 후 가능)</span>' : ''}${old ? `<div class="d old">이전: ${esc(cut(old))}</div>` : ''}<div class="d">→ ${esc(v)}</div>`, blocked ? ' disabled' : ''));
+  }
+  if (cardRows.length) html += `<h3 class="pvh">고객 카드 변경 ${cardRows.length}건</h3>${cardRows.join('')}`;
+  if (r.hold.length) {
+    html += `<h3 class="pvh">보유자산 ${r.hold.length}건</h3>${holdOK ? '' : '<div class="muted">SQL(supabase/card.sql) 실행 후 저장할 수 있습니다.</div>'}`;
+    r.hold.forEach((h0) => {
+      const same = hold.find((x) => nk(x.institution) === nk(h0.institution) && nk(x.product) === nk(h0.product));
+      const { _matUnsure, ...nw } = h0;
+      const h = !same ? nw : {
+        institution: nw.institution ?? same.institution, product: nw.product ?? same.product,
+        currency: nw.amount != null ? nw.currency : same.currency, amount: nw.amount ?? same.amount, rate: nw.rate ?? same.rate,
+        maturity_on: _matUnsure ? null : nw.maturity_on ?? same.maturity_on, key: nw.key || same.key, needs_check: nw.needs_check || same.needs_check, memo: nw.memo ?? same.memo,
+      };
+      items.push({ t: 'hold', row: h, id: same?.id });
+      html += box(items.length - 1, holdOK, `${same ? '<span class="badge">변경</span>' : '<span class="badge hk">신규</span>'} ${h.key ? '<span class="badge hk">핵심</span> ' : ''}${h.needs_check ? '<span class="badge hc">확인필요</span> ' : ''}<b>${esc(holdText(h))}</b>${same ? `<div class="d old">이전: ${esc(holdText(same))}</div>` : ''}${h.memo ? `<div class="d">${esc(h.memo)}</div>` : ''}`, holdOK ? '' : ' disabled');
+    });
+  }
+  if (r.todo.length) {
+    html += `<h3 class="pvh">할 일 ${r.todo.length}건 <span class="muted">(기한 날짜를 고칠 수 있습니다)</span></h3>`;
+    r.todo.forEach((t) => {
+      items.push({ t: 'todo', note: t.note });
+      const i = items.length - 1;
+      html += box(i, true, `<div class="row" style="gap:8px"><input type="date" data-td="${i}" value="${t.date}" style="width:auto">${t.guess ? '<span class="due-today">기한 확인</span>' : ''}</div><div class="d">${esc(t.note)}</div>`);
+    });
+  }
+  const stg = c.stage === '미접촉' ? '접촉중' : c.stage;
+  openSheet(`<h2>입력될 내용 확인</h2><div class="sub">${esc(c.name)} · 체크된 것만 저장합니다</div>
+    ${r.warn.length ? `<div class="muted" style="color:var(--warn)">${r.warn.map(esc).join('<br>')}</div>` : ''}
+    <div class="pvbox">${html}</div>
+    ${items.some((x) => x.t === 'act') ? `<label>영업 단계</label><select id="st">${STAGES.map((s) => `<option${s === stg ? ' selected' : ''}>${s}</option>`).join('')}</select>` : ''}
+    <div class="btns"><button class="btn sec" id="back">다시 붙여넣기</button><button class="btn" id="save">모두 저장</button></div>`, (p) => {
+    $('#back', p).onclick = () => openPaste(c.id);
+    $('#save', p).onclick = async () => {
+      const btn = $('#save', p); btn.disabled = true;
+      const on = (i) => $(`[data-pv="${i}"]`, p)?.checked;
+      let n = 0;
+      try {
+        const patch = {}, card = { ...cd };
+        for (const [i, x] of items.entries()) {
+          if (!on(i)) continue;
+          if (x.t === 'act') {
+            must(await sb.from('activities').insert({ company_id: c.id, kind: a.kind || '미팅', outcome: a.outcome || null, contact_person: a.person || null, summary: a.summary || null, occurred_at: (a.when || new Date()).toISOString() }));
+            patch.stage = $('#st', p).value; if (!c.assignee) patch.assignee = S.me.user_id; n++;
+          } else if (x.t === 'card') {
+            if (x.k === 'brokers' || x.k === 'keyman') patch[x.k] = x.v; else card[x.k] = x.v;
+            n++;
+          } else if (x.t === 'hold') {
+            if (x.id) must(await sb.from('holdings').update(x.row).eq('id', x.id));
+            else must(await sb.from('holdings').insert({ company_id: c.id, ...x.row }));
+            n++;
+          } else if (x.t === 'todo') {
+            const d = $(`[data-td="${i}"]`, p).value; if (!d) continue;
+            must(await sb.from('followups').insert({ company_id: c.id, due_at: new Date(`${d}T10:00`).toISOString(), note: x.note, owner: c.assignee || S.me.user_id }));
+            n++;
+          }
+        }
+        if (cardOK && JSON.stringify(card) !== JSON.stringify(cd)) patch.card = card;
+        if (Object.keys(patch).length) must(await sb.from('companies').update(patch).eq('id', c.id));
+        if (items.some((x, i) => x.t === 'act' && on(i))) await syncLast(c.id);
+        toast(`${n}건 저장했습니다`); closeSheet(); rerender();
+      } catch { btn.disabled = false; }
+    };
+  });
+}
+
+async function holdingsDue() {
+  if (!(await holdReady())) return [];
+  return softRows(sb.from('holdings').select('id,company_id,institution,product,currency,amount,maturity_on,key,companies(name)')
+    .gte('maturity_on', ymd(sod())).lte('maturity_on', ymd(addDays(sod(), 60))).order('maturity_on'));
 }
 
 // ───────── 휴지통 ─────────
@@ -317,6 +644,7 @@ async function renderTrash() {
     if (x.tbl === 'activities') return `${fmtDT(d.occurred_at)} · ${esc(d.kind)}${d.outcome ? ' · ' + esc(d.outcome) : ''}${d.contact_person ? ' · ' + esc(d.contact_person) : ''}${d.summary ? `<br>${esc(d.summary)}` : ''}`;
     if (x.tbl === 'deals') return `${fmtD(d.closed_on)} · ${esc(d.kind)}${d.product ? ' · ' + esc(d.product) : ''}${d.amount ? ' · ' + man(d.amount) : ''}`;
     if (x.tbl === 'followups') return `${fmtDT(d.due_at)} 연락 예약${d.note ? ' · ' + esc(d.note) : ''}`;
+    if (x.tbl === 'holdings') return esc(holdText(d));
     return `${esc(d.ceo || '')}${d.biz_no ? ' · ' + esc(d.biz_no) : ''}${x.kids ? `<br>함께 지워진 기록 ${x.kids}건도 같이 복구됩니다` : ''}`;
   };
   const name = (x) => esc(x.tbl === 'companies' ? x.data.name : names[x.data.company_id] || '(지워진 기업 — 기업부터 복구)');
@@ -400,6 +728,7 @@ async function renderToday() {
     sb.from('deals').select('kind').gte('closed_on', ymd(new Date(now.getFullYear(), now.getMonth(), 1))),
   ]).then((rs) => rs.map(must));
   const sugg = must(await sq);
+  const mats = await holdingsDue();
 
   const over = fu.filter((f) => dayDiff(f.due_at) < 0), today = fu.filter((f) => dayDiff(f.due_at) === 0), tmr = fu.filter((f) => dayDiff(f.due_at) === 1);
   const fuItem = (f) => {
@@ -422,6 +751,9 @@ async function renderToday() {
     (over.length ? sec('<span class="due-over">기한 지남</span>', over, '') : '') +
     sec('오늘 연락', today, '오늘 예약된 연락이 없습니다.') +
     sec('내일 연락', tmr, '내일 예약된 연락이 없습니다.') +
+    (mats.length ? `<div class="card"><h3>다가오는 만기<span class="cnt">60일 안 · 타사 보유자산</span></h3>${mats.map((h) =>
+      `<a class="list-row" href="#/c/${h.company_id}"><div class="t">${esc(h.companies?.name || '')} ${h.key ? '<span class="badge hk">핵심</span>' : ''} <b class="${dayDiff(h.maturity_on) <= 7 ? 'due-over' : dayDiff(h.maturity_on) <= 30 ? 'due-today' : ''}">${dday(h.maturity_on)}</b></div>
+        <div class="d">${esc([h.institution, h.product, curAmt(h.amount, h.currency)].filter(Boolean).join(' · '))} · 만기 ${fmtD(h.maturity_on)}</div></a>`).join('')}</div>` : '') +
     `<div class="card"><h3>오늘·이번 주·이번 달<span class="cnt">숫자를 누르면 목록</span></h3><div class="stats">
       <div class="stat"${drill({ t: 'a', u: S.me.user_id, f: T0, to: T1, title: '오늘 내 활동' })}><b>${myToday}</b><span>오늘 내 활동</span></div>
       <div class="stat"${drill({ t: 'a', u: S.me.user_id, f: W0, title: '이번 주 내 활동' })}><b>${myCalls}</b><span>내 활동(주)</span></div>
@@ -535,11 +867,15 @@ function openBulkAssign() {
 // ───────── 기업 상세 ─────────
 async function renderCompany(id) {
   const my = S.rid;
-  const [c, acts, deals, fus] = await Promise.all([
+  const holdOK = await holdReady();
+  const [c, acts, deals, fus, hold, logs, fusDone] = await Promise.all([
     sb.from('companies').select('*').eq('id', id).single(),
     sb.from('activities').select('*').eq('company_id', id).order('occurred_at', { ascending: false }),
     sb.from('deals').select('*').eq('company_id', id).order('closed_on', { ascending: false }),
     sb.from('followups').select('*').eq('company_id', id).eq('done', false).order('due_at'),
+    holdOK ? sb.from('holdings').select('*').eq('company_id', id).order('maturity_on', { nullsFirst: false }) : { data: [] },
+    softRows(sb.from('change_log').select('*').eq('company_id', id).order('changed_at', { ascending: false }).limit(200)).then((data) => ({ data })),
+    sb.from('followups').select('*').eq('company_id', id).eq('done', true).order('done_at', { ascending: false }).limit(50),
   ]).then((rs) => rs.map(must));
   S.list._stale = true;
   setTitle(c.name, `<a href="#/list">목록</a>`);
@@ -553,6 +889,7 @@ async function renderCompany(id) {
     ...deals.map((d) => ({ t: d.closed_on + 'T23:59:59', html: `<div class="tl-item deal"><div class="h">${fmtD(d.closed_on)} · <b style="color:var(--ok)">${esc(d.kind)}</b> ${memberBadge(d.user_id)}
       <span class="tl-btns"><button class="btn sm sec" data-editdeal="${d.id}">수정</button><button class="btn sm sec" data-deldeal="${d.id}">삭제</button></span></div>
       <div class="b">${esc(d.product || '')}${d.amount ? ' · ' + man(d.amount) : ''}${d.maturity_on ? ' · 만기 ' + fmtD(d.maturity_on) : ''}${d.memo ? '\n' + esc(d.memo) : ''}</div></div>` })),
+    ...historyItems(logs, fusDone),
   ].sort((a, b) => new Date(b.t) - new Date(a.t));
 
   if (my !== S.rid) return;
@@ -565,12 +902,14 @@ async function renderCompany(id) {
       </div>
       <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}<div style="text-align:right"><button type="button" class="linkbtn" id="editph">전화번호 수정</button></div></div>
       <div class="btns"><button class="btn" id="log">＋ 통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
+      <div class="btns" style="margin-top:6px"><button class="btn sec" id="paste">미팅 정리 붙여넣기</button></div>
       ${acts.length ? `<div class="muted" style="margin-top:8px">지금까지 ${actSummary(acts)}</div>` : ''}
     </div>
     ${fus.length ? `<div class="card next-box"><h3>다음 연락</h3>${fus.map((f) => `<div class="item"><div class="grow"><div class="t ${dueCls(f.due_at)}">${fmtDT(f.due_at)} (${rel(f.due_at)})</div><div class="d">${esc(f.note || '')} ${memberBadge(f.owner)}</div></div>
       <button class="btn sm sec" data-editfu="${f.id}">변경</button><button class="btn sm ok" data-donefu="${f.id}">완료</button></div>`).join('')}</div>` : ''}
     <div class="card"><h3>키맨 (법인·자금 담당자)<button class="btn sm sec right" id="keyman">${c.keyman ? '수정' : '입력'}</button></h3>
       ${c.keyman ? `<div class="b" style="white-space:pre-wrap">${esc(c.keyman)}</div>` : '<div class="muted">만난 담당자 이름·직함·직통번호를 적어 두면 다음 통화 때 바로 찾을 수 있습니다.</div>'}</div>
+    ${customerCards(c, hold, holdOK)}
     ${insightCard(c)}
     <div class="card"><h3>기록<span class="cnt">${acts.length ? `${acts.length}건 · 여러 번 추가 가능` : ''}</span></h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다. 통화·방문·미팅을 할 때마다 [＋ 통화·활동 기록]으로 계속 쌓으면 됩니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
@@ -602,6 +941,10 @@ async function renderCompany(id) {
   $$('[data-editact]').forEach((b) => (b.onclick = () => openActivity(id, { edit: acts.find((a) => a.id === +b.dataset.editact) })));
   $$('[data-editdeal]').forEach((b) => (b.onclick = () => openDeal(id, c.stage, deals.find((d) => d.id === +b.dataset.editdeal))));
   $('#keyman').onclick = () => openKeyman(c);
+  $('#cardEd').onclick = () => openCard(c);
+  $('#paste').onclick = () => openPaste(id);
+  if (holdOK) $('#holdAdd').onclick = () => openHolding(id);
+  $$('[data-edhold]').forEach((b) => (b.onclick = () => openHolding(id, hold.find((h) => h.id === +b.dataset.edhold))));
   $$('[data-deldeal]').forEach((b) => (b.onclick = () => { const x = deals.find((v) => v.id === +b.dataset.deldeal); delRecord('deal', x.id, id, `${fmtD(x.closed_on)} · ${x.kind}${x.product ? ' · ' + x.product : ''}`); }));
 }
 

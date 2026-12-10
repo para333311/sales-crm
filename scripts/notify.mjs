@@ -16,6 +16,15 @@ const kstNow = new Date(Date.now() + KST);
 const dayStart = (off) => new Date(Date.UTC(kstNow.getUTCFullYear(), kstNow.getUTCMonth(), kstNow.getUTCDate() + off) - KST);
 const kstYmd = (off) => new Date(dayStart(off).getTime() + KST).toISOString().slice(0, 10);
 const kstHM = (iso) => new Date(new Date(iso).getTime() + KST).toISOString().slice(11, 16);
+// 금액(만 단위) 표시: 원화 '20억 5,000만원', 달러 '500만 달러', 그 밖의 통화 '300만 EUR'
+const amtText = (v, cur = 'KRW') => {
+  if (v == null || v === '') return '';
+  if (cur === 'KRW') {
+    const n = Math.round(+v), e = Math.floor(n / 10000), r = n % 10000;
+    return e ? `${e.toLocaleString('ko-KR')}억${r ? ' ' + r.toLocaleString('ko-KR') + '만' : ''}원` : `${r.toLocaleString('ko-KR')}만원`;
+  }
+  return `${(+v).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}만 ${cur === 'USD' ? '달러' : cur}`;
+};
 const mode = process.env.MODE || (kstNow.getUTCHours() >= 12 ? 'evening' : 'morning');
 console.log('mode', mode, 'KST', kstNow.toISOString());
 
@@ -73,6 +82,15 @@ if (mode === 'test') {
     for (const [u, n] of Object.entries(oc)) out[u].push({ title: `기한 지난 연락 ${n}건`, body: '오늘 화면에서 확인해 주세요.', url: './#/today', tag: 'over' });
     const mats = must(await sb.from('deals').select('maturity_on,product,kind,user_id,companies(name)').in('maturity_on', [kstYmd(1), kstYmd(7)]));
     mats.forEach((d) => forOwner(d.user_id, { title: `만기 ${d.maturity_on === kstYmd(1) ? '내일' : '7일 전'}: ${d.companies?.name}`, body: `${d.product || d.kind} · 만기 ${d.maturity_on}`, url: './#/deals', tag: 'mat-' + d.maturity_on + d.companies?.name }));
+    // 타사 보유자산 만기: D-30·D-7·D-1 (핵심 자산은 D-60도). 담당자에게, 담당자가 없으면 팀원 모두에게
+    const hDays = { [kstYmd(1)]: 1, [kstYmd(7)]: 7, [kstYmd(30)]: 30, [kstYmd(60)]: 60 };
+    const { data: hold, error: hErr } = await sb.from('holdings').select('id,company_id,institution,product,currency,amount,maturity_on,key,companies(name,assignee)').in('maturity_on', Object.keys(hDays));
+    if (hErr) console.log('보유자산 만기 알림 건너뜀 (holdings 테이블 없음? supabase/card.sql 실행 필요):', hErr.message);
+    (hold || []).filter((h) => hDays[h.maturity_on] !== 60 || h.key).forEach((h) => {
+      const n = hDays[h.maturity_on];
+      const body = [[h.institution, h.product].filter(Boolean).join(' '), amtText(h.amount, h.currency), `만기 ${h.maturity_on}`].filter(Boolean).join(' · ');
+      forOwner(h.companies?.assignee, { title: `만기 ${n === 1 ? '내일' : 'D-' + n}: ${h.companies?.name}`, body, url: `./#/c/${h.company_id}`, tag: `hold-${h.id}-${h.maturity_on}` });
+    });
   }
 }
 
