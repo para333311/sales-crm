@@ -1,0 +1,63 @@
+name: 공시 신호
+on:
+  schedule:
+    - cron: '5 22 * * *'   # 07:05 (한국시간) — 어제 저녁 늦게 나온 공시까지
+    - cron: '35 10 * * *'  # 19:35 (한국시간) — 오늘 낮 공시
+  workflow_dispatch:
+    inputs:
+      days:
+        description: '오늘부터 며칠 전까지 볼지 (1 = 오늘·어제, 최대 60)'
+        default: '1'
+      map:
+        description: '기업 DART 고유번호 연결 먼저 하기 (처음 한 번, 기업 3,800곳이면 1시간 이상 걸림)'
+        type: boolean
+        default: false
+      limit:
+        description: '고유번호 연결 최대 기업 수 (비우면 전부)'
+        default: ''
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: dart-watch
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: DART 고유번호 연결
+        if: ${{ inputs.map == true }}
+        timeout-minutes: 170
+        run: node scripts/dart_watch.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MAP: '1'
+          LIMIT: ${{ inputs.limit }}
+      # 예약 실행 때는 고유번호 없는 기업(새로 추가한 곳 등)을 100곳씩 이어서 채웁니다.
+      - name: DART 고유번호 이어 채우기
+        if: ${{ github.event_name == 'schedule' }}
+        timeout-minutes: 15
+        run: node scripts/dart_watch.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          MAP: '1'
+          LIMIT: '100'
+      - name: 공시 신호 찾기
+        timeout-minutes: 45
+        run: node scripts/dart_watch.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          DAYS: ${{ inputs.days || '1' }}
+      # 공개 저장소는 60일간 변경이 없으면 예약 실행이 멈추므로 매번 다시 켜 둡니다.
+      - name: keep schedule alive
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/dart.yml/enable" || true
+        env:
+          GH_TOKEN: ${{ github.token }}

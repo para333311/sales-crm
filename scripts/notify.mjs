@@ -91,6 +91,15 @@ if (mode === 'test') {
       const body = [[h.institution, h.product].filter(Boolean).join(' '), amtText(h.amount, h.currency), `만기 ${h.maturity_on}`].filter(Boolean).join(' · ');
       forOwner(h.companies?.assignee, { title: `만기 ${n === 1 ? '내일' : 'D-' + n}: ${h.companies?.name}`, body, url: `./#/c/${h.company_id}`, tag: `hold-${h.id}-${h.maturity_on}` });
     });
+    // DART 공시 신호: 지난 24시간에 새로 찾은 신호 중 SIGNAL_MIN점 이상 (signals 테이블이 없으면 조용히 건너뜀, supabase/daily.sql)
+    const SIGNAL_MIN = 60;
+    const { data: sig, count: sigN, error: sErr } = await sb.from('signals').select('label,score,companies(name)', { count: 'exact' })
+      .gte('created_at', new Date(Date.now() - 24 * 3600e3).toISOString()).gte('score', SIGNAL_MIN)
+      .order('score', { ascending: false }).order('filed_on', { ascending: false }).limit(3);
+    if (!sErr && sigN) {
+      const body = sig.map((s) => `${s.companies?.name || '기업'} · ${s.label}`).join(' / ');
+      members.forEach((m) => out[m.user_id].push({ title: `공시 신호 ${sigN}건`, body, url: './#/today', tag: 'dart-' + today }));
+    }
   }
 }
 
