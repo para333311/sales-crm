@@ -609,7 +609,7 @@ function sigRow(g, withCo = true) {
 }
 async function signalsRecent(days = 7) {
   return softRows(sb.from('signals').select('id,company_id,filed_on,title,cat,label,hint,score,rcp_no,companies(id,name,district,stage,grade)')
-    .gte('filed_on', ymd(addDays(sod(), -days))).order('filed_on', { ascending: false }).order('score', { ascending: false }).limit(40));
+    .gte('filed_on', ymd(addDays(sod(), -days))).gte('score', 40).order('score', { ascending: false }).order('filed_on', { ascending: false }).limit(60));
 }
 const zoneGet = () => { try { const z = JSON.parse(localStorage.getItem('yn_zone') || 'null'); return z && z.d === ymd(sod()) ? z.k : null; } catch { return null; } };
 const zoneSet = (k) => { try { localStorage.setItem('yn_zone', JSON.stringify({ d: ymd(sod()), k })); } catch { /* 저장 불가 */ } };
@@ -801,7 +801,7 @@ async function renderToday() {
   const pt = other();
 
   const myCallsToday = mine.filter((a) => a.kind === '전화' && new Date(a.occurred_at) >= sod()).length;
-  const sigTop = sigs.filter((g) => g.cat !== 'finance' || g.score >= 3);
+  const seen = new Set(), sigTop = sigs.filter((g) => { const k = g.company_id + '|' + g.label; if (seen.has(k)) return false; seen.add(k); return true; });
   const callRow = (x) => {
     const c = x.c, p = firstPhone(c.direct_phone || c.phone);
     return `<div class="item"><div class="grow"><a href="#/c/${c.id}" class="t">${esc(c.name)}</a> ${gradeBadge(c.grade)} <span class="muted">${esc(c.district || '')}</span>
