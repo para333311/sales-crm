@@ -1,6 +1,7 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { renderJournal } from './journal.js';
 import { buildReport, reportFileName } from './export.js';
+import { ZONES, zoneOf, zoneByKey, pickZone, cashEvents, pickCalls, VISIT_RE } from './daily.js';
 
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
@@ -596,6 +597,30 @@ async function holdingsDue() {
     .gte('maturity_on', ymd(sod())).lte('maturity_on', ymd(addDays(sod(), 60))).order('maturity_on'));
 }
 
+// ───────── 데일리 리포트 (공시 신호·콜 권역·자금 일정) ─────────
+const SIG_CAT = { inflow: ['자금 유입', 'hk'], outflow: ['자금 지출', 'hw'], finance: ['재무 공개', ''], governance: ['경영 변화', 'hg'], risk: ['주의', 'hc'], other: ['기타', ''] };
+const dartLink = (no) => `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${encodeURIComponent(no)}`;
+const mapLink = (c) => `https://map.kakao.com/link/search/${encodeURIComponent(c.address || c.name || '')}`;
+function sigRow(g, withCo = true) {
+  const [cl, cc] = SIG_CAT[g.cat] || SIG_CAT.other, c = g.companies || {};
+  return `<div class="list-row"><div class="t">${withCo ? `<a href="#/c/${g.company_id}">${esc(c.name || '')}</a> ` : ''}<span class="badge ${cc}">${cl}</span> ${esc(g.label || '')}</div>
+    <div class="d">${fmtD(g.filed_on)}${withCo && c.district ? ' · ' + esc(c.district) : ''} · <a href="${dartLink(g.rcp_no)}" target="_blank" rel="noopener">${esc(g.title)}</a></div>
+    ${g.hint ? `<div class="d" style="color:var(--ink)">→ ${esc(g.hint)}</div>` : ''}</div>`;
+}
+async function signalsRecent(days = 7) {
+  return softRows(sb.from('signals').select('id,company_id,filed_on,title,cat,label,hint,score,rcp_no,companies(id,name,district,stage,grade)')
+    .gte('filed_on', ymd(addDays(sod(), -days))).order('filed_on', { ascending: false }).order('score', { ascending: false }).limit(40));
+}
+const zoneGet = () => { try { const z = JSON.parse(localStorage.getItem('yn_zone') || 'null'); return z && z.d === ymd(sod()) ? z.k : null; } catch { return null; } };
+const zoneSet = (k) => { try { localStorage.setItem('yn_zone', JSON.stringify({ d: ymd(sod()), k })); } catch { /* 저장 불가 */ } };
+const goalGet = () => { try { return +localStorage.getItem('yn_callgoal') || 20; } catch { return 20; } };
+const CALL_COLS = 'id,name,grade,district,address,industry,cash,assets,retained,direct_phone,phone,stage,account_status,fiscal,next_at,last_contact_at,assignee';
+async function upcomingVisits(days = 8) {
+  const r = await softRows(sb.from('followups').select('id,due_at,note,owner,company_id,companies(id,name,district,address,stage,grade)')
+    .eq('done', false).gte('due_at', sod().toISOString()).lt('due_at', addDays(sod(), days).toISOString()).order('due_at'));
+  return r.filter((f) => VISIT_RE.test(f.note || ''));
+}
+
 // ───────── 휴지통 ─────────
 // 서버 휴지통(supabase/trash.sql)이 있으면 지울 때 DB가 자동 보관, 없으면 이 기기에 사본 보관
 const LT_KEY = 'yn_trash';
@@ -733,17 +758,31 @@ async function renderToday() {
   let fq = sb.from('followups').select('id,due_at,note,owner,company_id,companies(id,name,phone,direct_phone,grade,stage)')
     .eq('done', false).lt('due_at', endTomorrow.toISOString()).order('due_at');
   if (S.todayMine) fq = fq.eq('owner', S.me.user_id);
-  let sq = sb.from('companies').select('id,name,grade,district,region,cash,industry')
-    .eq('stage', '미접촉').like('account_status', '계좌없음%').order('grade').order('cash', { ascending: false, nullsFirst: false }).limit(5);
-  sq = sq.or(`assignee.is.null,assignee.eq.${S.me.user_id}`);
   const [fu, sc, wk, recent, dm] = await Promise.all([
     fq, sb.rpc('stage_counts'),
     sb.from('activities').select('user_id,kind,outcome,occurred_at').gte('occurred_at', monday.toISOString()),
     sb.from('activities').select('id,kind,outcome,summary,occurred_at,user_id,company_id,companies(name)').order('occurred_at', { ascending: false }).limit(8),
     sb.from('deals').select('kind').gte('closed_on', ymd(new Date(now.getFullYear(), now.getMonth(), 1))),
   ]).then((rs) => rs.map(must));
-  const sugg = must(await sq);
-  const mats = await holdingsDue();
+  const [mats, sigs, visits] = await Promise.all([holdingsDue(), signalsRecent(7), upcomingVisits(8)]);
+  const zone = pickZone(now, visits.map((v) => ({ due_at: v.due_at, district: v.companies?.district })), zoneGet());
+  const zd = zoneByKey(zone.k).d;
+  const visDist = [...new Set(visits.map((v) => v.companies?.district).filter(Boolean))];
+  const mineOr = `assignee.is.null,assignee.eq.${S.me.user_id}`;
+  const [pool, near] = await Promise.all([
+    softRows(sb.from('companies').select(CALL_COLS).in('district', zd).in('stage', ['미접촉', '접촉중']).or(mineOr)
+      .order('cash', { ascending: false, nullsFirst: false }).limit(400)),
+    visDist.length ? softRows(sb.from('companies').select(CALL_COLS).in('district', visDist).in('stage', ['미접촉', '접촉중']).or(mineOr)
+      .not('direct_phone', 'is', null).order('cash', { ascending: false, nullsFirst: false }).limit(80)) : [],
+  ]);
+  const sigBy = {};
+  sigs.forEach((g) => { if (!sigBy[g.company_id] || g.score > sigBy[g.company_id].score) sigBy[g.company_id] = g; });
+  const calls = pickCalls(pool, sigBy, now, 15);
+  const visitIds = new Set(visits.map((v) => v.company_id));
+  const nearBy = {};
+  pickCalls(near, sigBy, now, 80).forEach((x) => { if (!visitIds.has(x.c.id)) (nearBy[x.c.district] ||= []).push(x); });
+  const evs = cashEvents(now, 45);
+  const goal = goalGet();
 
   const over = fu.filter((f) => dayDiff(f.due_at) < 0), today = fu.filter((f) => dayDiff(f.due_at) === 0), tmr = fu.filter((f) => dayDiff(f.due_at) === 1);
   const fuItem = (f) => {
@@ -761,11 +800,50 @@ async function renderToday() {
   const opened = dm.filter((d) => d.kind === '계좌개설').length, sold = dm.filter((d) => d.kind === '상품가입').length;
   const pt = other();
 
+  const myCallsToday = mine.filter((a) => a.kind === '전화' && new Date(a.occurred_at) >= sod()).length;
+  const sigTop = sigs.filter((g) => g.cat !== 'finance' || g.score >= 3);
+  const callRow = (x) => {
+    const c = x.c, p = firstPhone(c.direct_phone || c.phone);
+    return `<div class="item"><div class="grow"><a href="#/c/${c.id}" class="t">${esc(c.name)}</a> ${gradeBadge(c.grade)} <span class="muted">${esc(c.district || '')}</span>
+      <div class="d">${x.why.map((w) => `<span class="why">${esc(w)}</span>`).join('')}</div></div>
+      <div class="row">${p ? `<a class="btn sm ok" href="${telHref(p)}" data-call="${c.id}">전화</a>` : ''}<button class="btn sm sec" data-log="${c.id}">기록</button></div></div>`;
+  };
+  const vDays = {};
+  visits.forEach((v) => (vDays[ymd(new Date(v.due_at))] ||= []).push(v));
+  const daily = `<div class="card daily"><h3>데일리 리포트<span class="cnt">${now.getMonth() + 1}/${now.getDate()} ${DOW[now.getDay()]}</span></h3>
+      <div class="stats">
+        <div class="stat"${drill({ t: 'a', u: S.me.user_id, f: T0, to: T1, k: ['전화'], title: '오늘 내 전화' })}><b class="${myCallsToday >= goal ? 'ok-t' : ''}">${myCallsToday}<small>/${goal}</small></b><span>전화/목표</span></div>
+        <div class="stat"><b>${today.length + over.length}</b><span>오늘 예약</span></div>
+        <div class="stat"><b>${Object.values(vDays).flat().length}</b><span>방문(7일)</span></div>
+        <div class="stat"><b>${sigTop.length}</b><span>공시(7일)</span></div>
+      </div>
+      <div class="ins-h">오늘 콜 권역 <span class="muted">— 통화가 되면 이 권역 방문일로 약속</span></div>
+      <div class="zchips">${ZONES.map((z) => `<button class="chip${z.k === zone.k ? ' on' : ''}" data-zone="${esc(z.k)}">${esc(z.k)}</button>`).join('')}</div>
+      <div class="muted" style="margin-top:6px">${esc(zd.join(' · '))}<br>${esc(zone.why)}</div></div>`;
+  const sigCard = sigTop.length ? `<div class="card"><h3>공시 신호<span class="cnt">최근 7일 · 대상 기업만</span></h3>${sigTop.slice(0, 12).map((g) => sigRow(g)).join('')}
+      ${sigTop.length > 12 ? `<div class="muted" style="margin-top:6px">외 ${sigTop.length - 12}건은 각 기업 화면에 있습니다.</div>` : ''}</div>` : '';
+  const callCard = `<div class="card"><h3>오늘 콜 추천 · ${esc(zone.k)}<span class="cnt">${calls.length}곳</span></h3>
+      <div class="muted" style="margin-bottom:4px">미접촉·접촉중 / 2주 안 접촉·예약 있는 곳 제외 / 공시·현금·직통번호 순</div>
+      ${calls.length ? calls.map(callRow).join('') : '<div class="muted">이 권역에 추천할 곳이 없습니다. 다른 권역을 눌러 보세요.</div>'}</div>`;
+  const visitCard = Object.keys(vDays).length ? `<div class="card"><h3>방문 동선<span class="cnt">앞으로 7일</span></h3>${Object.keys(vDays).sort().map((d) => {
+      const vs = vDays[d], ds = [...new Set(vs.map((v) => v.companies?.district).filter(Boolean))];
+      const extra = ds.flatMap((x) => (nearBy[x] || []).slice(0, 2));
+      return `<div class="date-h">${fmtD(d)} · ${rel(d)} · ${esc(ds.join(' · ') || '지역 미상')}</div>${vs.map((v) => {
+        const c = v.companies || {};
+        return `<div class="item"><div class="grow"><a class="t" href="#/c/${c.id}">${esc(c.name || '')}</a> ${c.stage ? stageBadge(c.stage) : ''}<div class="d">${hm(new Date(v.due_at))} · ${esc(c.district || '')}${v.note ? ' · ' + esc(v.note) : ''}</div></div>
+          <a class="btn sm sec" href="${mapLink(c)}" target="_blank" rel="noopener">지도</a></div>`;
+      }).join('')}${extra.length ? `<div class="muted" style="margin:4px 0 2px">같은 구 · 미리 전화해 들를 곳</div>${extra.map(callRow).join('')}` : ''}`;
+    }).join('')}</div>` : '';
+  const evCard = evs.length ? `<div class="card"><h3>자금 일정<span class="cnt">45일 · 법인 돈이 움직이는 날</span></h3>${evs.map((e) =>
+      `<div class="list-row${e.minor ? ' minor' : ''}"><div class="t">${fmtD(e.date)} <b class="${dayDiff(e.date) <= 7 ? 'due-today' : ''}">${dayDiff(e.date) === 0 ? '오늘' : 'D-' + dayDiff(e.date)}</b> ${esc(e.title)}</div><div class="d">→ ${esc(e.hint)}</div></div>`).join('')}
+      <div class="muted" style="margin-top:6px">토·일·고정 공휴일이면 다음 영업일로 계산 (설·추석 연휴는 따로 확인)</div></div>` : '';
+
   if (my !== S.rid) return;
-  view().innerHTML =
+  view().innerHTML = daily +
     (over.length ? sec('<span class="due-over">기한 지남</span>', over, '') : '') +
     sec('오늘 연락', today, '오늘 예약된 연락이 없습니다.') +
     sec('내일 연락', tmr, '내일 예약된 연락이 없습니다.') +
+    sigCard + visitCard + callCard +
     (mats.length ? `<div class="card"><h3>다가오는 만기<span class="cnt">60일 안 · 타사 보유자산</span></h3>${mats.map((h) =>
       `<a class="list-row" href="#/c/${h.company_id}"><div class="t">${esc(h.companies?.name || '')} ${h.key ? '<span class="badge hk">핵심</span>' : ''} <b class="${dayDiff(h.maturity_on) <= 7 ? 'due-over' : dayDiff(h.maturity_on) <= 30 ? 'due-today' : ''}">${dday(h.maturity_on)}</b></div>
         <div class="d">${esc([h.institution, h.product, curAmt(h.amount, h.currency)].filter(Boolean).join(' · '))} · 만기 ${fmtD(h.maturity_on)}</div></a>`).join('')}</div>` : '') +
@@ -776,8 +854,7 @@ async function renderToday() {
       <div class="stat"${drill({ t: 'a', u: S.me.user_id, f: W0, k: ['전화'], title: '이번 주 내 전화' })}><b>${myPhone}</b><span>내 전화(주)</span></div>
       <div class="stat"${drill({ t: 'a', u: S.me.user_id, f: W0, m: 1, title: '이번 주 내 미팅·방문' })}><b>${myMeet}</b><span>내 미팅(주)</span></div>
       <div class="stat"${drill({ t: 'd', f: M0, k: ['계좌개설', '상품가입'], title: '이번 달 계좌개설·상품가입 (팀)' })}><b>${opened}/${sold}</b><span>계좌·상품(월)</span></div></div></div>` +
-    (sugg.length ? `<div class="card"><h3>연락해볼 곳<span class="cnt">미접촉·계좌없음</span></h3>${sugg.map((c) =>
-      `<a class="list-row" href="#/c/${c.id}"><div class="t">${esc(c.name)} ${gradeBadge(c.grade)}</div><div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '')} · 현금성 ${eok(c.cash)}</div></a>`).join('')}</div>` : '') +
+    evCard +
     `<div class="card"><h3>영업 단계 현황<span class="cnt">총 ${(total === 1 && !sc.length ? 0 : total).toLocaleString()}개사</span></h3><div class="bars">${STAGES.map((s) =>
       `<a class="bar" href="#/list" data-stage="${s}" style="color:inherit"><span>${s}</span><span class="track"><span class="fill" style="display:block;width:${Math.max((scm[s] || 0) / total * 100, scm[s] ? 1.5 : 0)}%"></span></span><span class="muted" style="text-align:right">${(scm[s] || 0).toLocaleString()}</span></a>`).join('')}</div></div>` +
     `<div class="card"><h3>최근 활동</h3>${recent.length ? recent.map((a) =>
@@ -785,6 +862,7 @@ async function renderToday() {
       <div class="d ellip">${fmtDT(a.occurred_at)} · ${esc(a.summary || '')}</div></a>`).join('') : '<div class="muted">아직 기록이 없습니다. 기업 탭에서 회사를 골라 첫 통화를 기록해 보세요.</div>'}</div>`;
   $$('[data-log]').forEach((b) => (b.onclick = () => openActivity(+b.dataset.log)));
   $$('[data-stage]').forEach((a) => (a.onclick = () => { Object.assign(S.list, { stage: a.dataset.stage, rows: [] }); }));
+  $$('[data-zone]').forEach((b) => (b.onclick = () => { zoneSet(b.dataset.zone); rerender(); }));
 }
 
 // ───────── 기업 목록 ─────────
@@ -883,7 +961,7 @@ function openBulkAssign() {
 async function renderCompany(id) {
   const my = S.rid;
   const holdOK = await holdReady();
-  const [c, acts, deals, fus, hold, logs, fusDone] = await Promise.all([
+  const [c, acts, deals, fus, hold, logs, fusDone, csig] = await Promise.all([
     sb.from('companies').select('*').eq('id', id).single(),
     sb.from('activities').select('*').eq('company_id', id).order('occurred_at', { ascending: false }),
     sb.from('deals').select('*').eq('company_id', id).order('closed_on', { ascending: false }),
@@ -891,6 +969,7 @@ async function renderCompany(id) {
     holdOK ? sb.from('holdings').select('*').eq('company_id', id).order('maturity_on', { nullsFirst: false }) : { data: [] },
     softRows(sb.from('change_log').select('*').eq('company_id', id).order('changed_at', { ascending: false }).limit(200)).then((data) => ({ data })),
     sb.from('followups').select('*').eq('company_id', id).eq('done', true).order('done_at', { ascending: false }).limit(50),
+    softRows(sb.from('signals').select('*').eq('company_id', id).order('filed_on', { ascending: false }).limit(10)).then((data) => ({ data })),
   ]).then((rs) => rs.map(must));
   S.list._stale = true;
   setTitle(c.name, `<a href="#/list">목록</a>`);
@@ -925,6 +1004,7 @@ async function renderCompany(id) {
     <div class="card"><h3>키맨 (법인·자금 담당자)<button class="btn sm sec right" id="keyman">${c.keyman ? '수정' : '입력'}</button></h3>
       ${c.keyman ? `<div class="b" style="white-space:pre-wrap">${esc(c.keyman)}</div>` : '<div class="muted">만난 담당자 이름·직함·직통번호를 적어 두면 다음 통화 때 바로 찾을 수 있습니다.</div>'}</div>
     ${customerCards(c, hold, holdOK)}
+    ${csig.length ? `<div class="card"><h3>공시 신호<span class="cnt">DART 새 공시 · 최근 ${csig.length}건</span></h3>${csig.map((g) => sigRow(g, false)).join('')}</div>` : ''}
     ${insightCard(c)}
     <div class="card"><h3>기록<span class="cnt">${acts.length ? `${acts.length}건 · 여러 번 추가 가능` : ''}</span></h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다. 통화·방문·미팅을 할 때마다 [＋ 통화·활동 기록]으로 계속 쌓으면 됩니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
@@ -1056,7 +1136,7 @@ function readNext(p) {
 // ───────── 통화·활동 기록 ─────────
 async function openActivity(companyId, preset = {}) {
   if (preset.edit) return openActivityEdit(companyId, preset.edit);
-  const c = must(await sb.from('companies').select('id,name,stage,assignee').eq('id', companyId).single());
+  const c = must(await sb.from('companies').select('id,name,stage,assignee,district').eq('id', companyId).single());
   const at = preset.occurred_at ? new Date(preset.occurred_at) : new Date();
   openSheet(`<h2>통화·활동 기록</h2><div class="sub">${esc(c.name)} · 통화·방문할 때마다 새로 추가하세요</div>
     <div class="two"><div><label>일시</label><input type="date" id="ad" value="${ymd(at)}"></div><div><label>&nbsp;</label><input type="time" id="at" value="${hm(at)}"></div></div>
@@ -1065,6 +1145,7 @@ async function openActivity(companyId, preset = {}) {
     <label>통화 상대</label><input id="cp" placeholder="예: 김OO 재무팀장">
     <label>내용</label><textarea id="sm" placeholder="통화 내용, 고객 반응, 요청사항"></textarea>
     ${nextBlock(null, c.assignee)}
+    <div id="vz" class="vz" hidden></div>
     <label>영업 단계</label><select id="st">${STAGES.map((s) => `<option${s === (c.stage === '미접촉' ? '접촉중' : c.stage) ? ' selected' : ''}>${s}</option>`).join('')}</select>
     <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="cl" checked style="width:auto"> 기존 연락 예약은 완료 처리</label>
     <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="save">저장</button></div>`, (p) => {
@@ -1073,6 +1154,7 @@ async function openActivity(companyId, preset = {}) {
       const map = { '미팅 약속': '관심', '세미나 참석 확정': '세미나초대', '관심없음/거절': '거절' };
       if (map[e.detail]) $('#st', p).value = map[e.detail];
       if (['부재중', '재연락 요청'].includes(e.detail) && !$('#nd', p).value) $('[data-chips="nx"] [data-v="1"]', p).click();
+      if (e.detail === '미팅 약속') { if (!$('#nn', p).value) $('#nn', p).value = '방문 미팅'; showVisitDays(p, c); } else $('#vz', p).hidden = true;
     });
     $('#save', p).onclick = async () => {
       const btn = $('#save', p); btn.disabled = true;
@@ -1093,6 +1175,20 @@ async function openActivity(companyId, preset = {}) {
       } catch { btn.disabled = false; }
     };
   });
+}
+
+// 미팅 약속: 같은 권역에 이미 잡힌 방문일을 보여 주고 그날로 묶기
+async function showVisitDays(p, c) {
+  const box = $('#vz', p), z = zoneOf(c.district);
+  const vs = (await upcomingVisits(15)).filter((v) => v.company_id !== c.id && z && zoneOf(v.companies?.district) === z);
+  const by = {};
+  vs.forEach((v) => { const d = ymd(new Date(v.due_at)); (by[d] ||= []).push(v); });
+  const ks = Object.keys(by).sort().filter((d) => dayDiff(d) >= 1);
+  box.innerHTML = ks.length ? `<div class="muted">같은 ${esc(z)} 권역 방문 예정일 — 누르면 그날로 잡힙니다</div><div class="zchips">${ks.map((d) =>
+      `<button type="button" class="chip" data-vd="${d}">${fmtD(d).slice(5)} · ${by[d].map((v) => esc(v.companies?.name || '')).join(' · ')}</button>`).join('')}</div>`
+    : `<div class="muted">${z ? `${esc(z)} 권역에 잡힌 방문이 아직 없습니다` : '권역 정보가 없습니다'} — 날짜를 직접 고르세요</div>`;
+  box.hidden = false;
+  $$('[data-vd]', box).forEach((b) => (b.onclick = () => { $('#nd', p).value = b.dataset.vd; $$('[data-vd]', box).forEach((x) => x.classList.toggle('on', x === b)); }));
 }
 
 // 기존 기록 수정 + 내용 덧붙이기
