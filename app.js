@@ -268,7 +268,7 @@ const curAmt = (amt, cur) => (amt == null || amt === '' ? '' : !cur || cur === '
 const dday = (d) => { const n = dayDiff(d); return n === 0 ? 'D-day' : n > 0 ? `D-${n}` : `만기 ${-n}일 지남`; };
 const holdText = (h) => [h.institution, h.product, curAmt(h.amount, h.currency), h.rate != null ? `${h.rate}%` : '', h.maturity_on ? `만기 ${fmtD(h.maturity_on)}` : ''].filter(Boolean).join(' · ');
 const LOG_LABEL = {
-  stage: '영업 단계', keyman: '키맨', brokers: '거래 금융사', account_status: '계좌 여부',
+  stage: '영업 단계', ceo: '대표자', keyman: '키맨', brokers: '거래 금융사', account_status: '계좌 여부',
   'card.decision': '의사결정 구조', 'card.situation': '회사 상황', 'card.needs': '니즈·공략',
   'holding.insert': '보유자산 추가', 'holding.update': '보유자산 변경', 'holding.delete': '보유자산 삭제',
 };
@@ -599,12 +599,15 @@ async function holdingsDue() {
 
 // ───────── 데일리 리포트 (공시 신호·콜 권역·자금 일정) ─────────
 const SIG_CAT = { inflow: ['자금 유입', 'hk'], outflow: ['자금 지출', 'hw'], finance: ['재무 공개', ''], governance: ['경영 변화', 'hg'], risk: ['주의', 'hc'], other: ['기타', ''] };
-const dartLink = (no) => `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${encodeURIComponent(no)}`;
+const DART_CORP = (cc) => `https://dart.fss.or.kr/dsae001/selectPopup.ax?selectKey=${encodeURIComponent(cc)}`;
+const dartLink = (no, cc) => (/^\d{14}$/.test(no || '') ? `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${no}` : cc ? DART_CORP(cc) : '#');
+const nameSet = (s) => String(s || '').replace(/\((?:각자|공동)?\s*대표(?:이사)?\)|각자대표|공동대표|대표이사/g, ' ').split(/[,·/、]/).map((x) => x.replace(/\s+/g, '')).filter((x) => x.length > 1).sort().join(',');
+const digitsOnly = (s) => String(s || '').replace(/\D/g, '');
 const mapLink = (c) => `https://map.kakao.com/link/search/${encodeURIComponent(c.address || c.name || '')}`;
 function sigRow(g, withCo = true) {
   const [cl, cc] = SIG_CAT[g.cat] || SIG_CAT.other, c = g.companies || {};
   return `<div class="list-row"><div class="t">${withCo ? `<a href="#/c/${g.company_id}">${esc(c.name || '')}</a> ` : ''}<span class="badge ${cc}">${cl}</span> ${esc(g.label || '')}</div>
-    <div class="d">${fmtD(g.filed_on)}${withCo && c.district ? ' · ' + esc(c.district) : ''} · <a href="${dartLink(g.rcp_no)}" target="_blank" rel="noopener">${esc(g.title)}</a></div>
+    <div class="d">${fmtD(g.filed_on)}${withCo && c.district ? ' · ' + esc(c.district) : ''} · <a href="${dartLink(g.rcp_no, g.corp_code)}" target="_blank" rel="noopener">${esc(g.title)}</a></div>
     ${g.hint ? `<div class="d" style="color:var(--ink)">→ ${esc(g.hint)}</div>` : ''}</div>`;
 }
 async function signalsRecent(days = 7) {
@@ -990,6 +993,8 @@ async function renderCompany(id) {
   if (c.direct_phone) phones.push(['직통추정 ★먼저', c.direct_phone]);
   if (c.phone) phones.push(['대표번호', c.phone]);
   if (c.phone2) phones.push(['당사DB 번호', c.phone2]);
+  const di = c.dart_info || null;
+  if (di?.phone && !phones.some(([, p]) => digitsOnly(p) === digitsOnly(di.phone))) phones.push([`DART 공시 번호 (${fmtD(di.at)} 확인)`, di.phone]);
   const tl = [
     ...acts.map((a, i) => ({ t: a.occurred_at, html: `<div class="tl-item"><div class="h"><b class="nth">${acts.length - i}차</b> ${fmtDT(a.occurred_at)} · ${esc(a.kind)}${a.outcome ? ' · ' + esc(a.outcome) : ''}${a.contact_person ? ' · ' + esc(a.contact_person) : ''} ${memberBadge(a.user_id)}
       <span class="tl-btns"><button class="btn sm sec" data-editact="${a.id}">수정·추가</button><button class="btn sm sec" data-delact="${a.id}">삭제</button></span></div><div class="b">${esc(a.summary || '')}</div></div>` })),
@@ -1022,13 +1027,13 @@ async function renderCompany(id) {
     <div class="card"><h3>기록<span class="cnt">${acts.length ? `${acts.length}건 · 여러 번 추가 가능` : ''}</span></h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다. 통화·방문·미팅을 할 때마다 [＋ 통화·활동 기록]으로 계속 쌓으면 됩니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
     <div class="card"><h3>회사 정보<button class="btn sm sec right" id="edit">수정</button></h3><div class="kv">
-      ${[['DART 대조', c.dart_check], ['대표자', c.ceo], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
+      ${[['DART 대조', c.dart_check], ['대표자', c.ceo], ['DART 대표자', di?.ceo && nameSet(di.ceo) !== nameSet(c.ceo) ? `${di.ceo} (DART 기업개황 ${fmtD(di.at)} 기준, 앱 값과 다름)` : ''], ['대표 출신학교', c.ceo_school], ['경영형태', c.mgmt], ['업종', c.industry], ['기업형태', c.corp_form],
         ['종업원수', c.employees != null ? c.employees.toLocaleString() + '명' : ''], ['신용등급', c.credit],
         ['잠재고객 등록', c.pot_reg === 'Y' ? '당사 시스템에 이미 등록됨' : ''], ['주소', c.address ? `<a href="https://map.kakao.com/link/search/${encodeURIComponent(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ''],
         ['사업자번호', c.biz_no?.startsWith('M:') ? '' : c.biz_no], ['설립일', c.founded], ['홈페이지', !c.homepage ? '' : /^(https?:\/\/)?[\w가-힣-]+(\.[\w가-힣-]+)+(\/\S*)?$/.test(c.homepage.trim()) ? `<a href="${/^https?:/.test(c.homepage) ? '' : 'http://'}${esc(c.homepage.trim())}" target="_blank" rel="noopener">${esc(c.homepage)}</a>` : c.homepage],
         ['현금성자산', c.cash != null ? eok(c.cash) : ''], ['유동성금융자산', c.liq_fin != null ? eok(c.liq_fin) : ''], ['미처분잉여금', c.retained != null ? eok(c.retained) : ''], ['자산총계', c.assets != null ? eok(c.assets) : ''],
         ['매출액', c.revenue != null ? eok(c.revenue) : ''], ['순이익', c.net_income != null ? eok(c.net_income) : ''], ['__fin__', finTable(c.fin_hist)], ['최대주주', c.major_holder], ['투자상품', c.products],
-        ['증권사거래', c.brokers], ['결산', settleText(c)], ['팩스', c.fax], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
+        ['증권사거래', c.brokers], ['결산', settleText(c)], ['팩스', c.fax], ['DART 기업개황', di ? `<a href="${DART_CORP(c.corp_code)}" target="_blank" rel="noopener">${esc([di.cls, di.stock ? '종목 ' + di.stock : '', di.fiscal_month ? di.fiscal_month + ' 결산' : ''].filter(Boolean).join(' · ') || '보기')}</a> <span class="muted">${fmtD(di.at)} 확인</span>` : ''], ['DART', c.dart_url ? `<a href="${esc(c.dart_url)}" target="_blank" rel="noopener">${/사업보고서/.test(c.report || '') ? '사업보고서' : '감사보고서'} 원문</a>` : '']]
         .filter(([, v]) => v).map(([k, v]) => k === '__fin__' ? v : `<div class="k">${k}</div><div class="v">${String(v).startsWith('<a') ? v : esc(v)}</div>`).join('')}
     </div><div class="btns"><button class="btn sec" id="edit2">기업 정보 수정</button></div></div>`;
 

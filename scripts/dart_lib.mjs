@@ -177,3 +177,22 @@ export const dartDate = (ymd) => ymd.replace(/-/g, '.');
 export const DART_LIST = (ymd, page) => `https://dart.fss.or.kr/dsac001/search.ax?selectDate=${dartDate(ymd)}&currentPage=${page}&maxResults=100`;
 export const DART_VIEW = (rcpNo) => `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${rcpNo}`;
 export const corpCodeFromViewer = (html) => (String(html || '').match(/openCorpInfoNew\(\s*'(\d{8})'/) || [])[1] || null;
+
+// ── DART 기업개황 (키 없이 열리는 공개 팝업: 대표자·주소·전화·팩스·홈페이지·결산월 등) ──
+export const DART_CORP = (corpCode) => `https://dart.fss.or.kr/dsae001/selectPopup.ax?selectKey=${corpCode}`;
+const CORP_F = { 회사이름: 'name', 영문명: 'eng', 종목코드: 'stock', 대표자명: 'ceo', 법인구분: 'cls', 법인등록번호: 'jurir', 사업자등록번호: 'biz_no',
+  주소: 'address', 홈페이지: 'homepage', 전화번호: 'phone', 팩스번호: 'fax', 업종명: 'industry', 설립일: 'founded', 결산월: 'fiscal_month' };
+const unhtml = (s) => s.replace(/<button[\s\S]*?<\/button>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+export function parseCorpInfo(html) {
+  const o = {};
+  for (const m of String(html).matchAll(/<th[^>]*>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/gi)) {
+    const k = CORP_F[unhtml(m[1])];
+    const v = unhtml(m[2]);
+    if (k && v && v !== '-') o[k] = v;
+  }
+  return o.name ? o : null;
+}
+// '김재선, 백순흠' · '정보은, 이상범 (각자대표)' → ['김재선', '백순흠']
+export const ceoNames = (s) => String(s || '').replace(/\((?:각자|공동)?\s*대표(?:이사)?\)|각자대표|공동대표|대표이사/g, ' ')
+  .split(/[,·/、]|\s외\s?\d*인?/).map((x) => x.replace(/\s+/g, '')).filter((x) => x.length > 1);
+export const digitsOf = (s) => String(s || '').replace(/\D/g, '');

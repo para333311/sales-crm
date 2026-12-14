@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '5 22 * * *'   # 07:05 (한국시간) — 어제 저녁 늦게 나온 공시까지
     - cron: '35 10 * * *'  # 19:35 (한국시간) — 오늘 낮 공시
+    - cron: '20 18 * * 6'  # 일요일 03:20 (한국시간) — 기업개황(대표자·연락처) 주간 확인 + 공시
+  # .github/dart_info.run 파일을 고쳐 푸시하면 기업개황 확인을 바로 한 번 돌립니다.
+  push:
+    branches: [main]
+    paths: ['.github/dart_info.run']
   workflow_dispatch:
     inputs:
       days:
@@ -15,6 +20,10 @@ on:
       limit:
         description: '고유번호 연결 최대 기업 수 (비우면 전부)'
         default: ''
+      info:
+        description: 'DART 기업개황(대표자·전화·팩스·홈페이지) 확인하기 (3,800곳이면 30분 남짓)'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: write
@@ -49,6 +58,14 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           MAP: '1'
           LIMIT: '100'
+      # 매주 일요일: 기업개황을 오래 전에 확인한 순으로 다시 읽어 빈 연락처를 채우고 대표 변경을 잡습니다.
+      - name: DART 기업개황 확인
+        if: ${{ github.event.schedule == '20 18 * * 6' || inputs.info == true || github.event_name == 'push' }}
+        timeout-minutes: 90
+        run: node scripts/dart_info.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
       - name: 공시 신호 찾기
         timeout-minutes: 45
         run: node scripts/dart_watch.mjs
