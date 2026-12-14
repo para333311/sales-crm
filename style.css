@@ -74,6 +74,9 @@ main{padding:12px 12px calc(84px + var(--safe-b));max-width:760px;margin:0 auto}
 
 .filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
 .filters select{padding:8px 10px;font-size:14px}
+.filters .amt{grid-column:1/-1;display:flex;gap:6px;align-items:center}
+.filters .amt select{flex:0 0 auto;width:auto}
+.filters .amt input{flex:1;min-width:0;width:0;padding:8px 10px;font-size:14px}
 .search{display:flex;gap:8px}
 .search input{flex:1}
 
@@ -124,7 +127,7 @@ main{padding:12px 12px calc(84px + var(--safe-b));max-width:760px;margin:0 auto}
 .note{background:#fff8e6;border:1px solid #f3dfa8;border-radius:10px;padding:10px 12px;font-size:13px;color:#6b4e00}
 .progress{height:8px;background:var(--chip);border-radius:6px;overflow:hidden;margin-top:8px}
 .progress div{height:100%;background:var(--ok);width:0;transition:width .2s}
-@media (min-width:700px){ .filters{grid-template-columns:repeat(4,1fr)} }
+@media (min-width:700px){ .filters{grid-template-columns:repeat(4,1fr)} .filters .amt{grid-column:span 2} }
 .tl-btns{float:right;display:inline-flex;gap:4px}
 .tl-btns .btn{padding:2px 8px}
 .nth{color:var(--pri);font-size:12px}

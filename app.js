@@ -13,12 +13,12 @@ const DEAL_KINDS = ['계좌개설', '상품가입', '추가입금', '기타'];
 const PRODUCTS = ['주식', '채권', 'MMF', '펀드', 'RP', '발행어음', 'ELS/DLS', '신탁', '랩어카운트', 'CMA', '기타'];
 const NEXT = [['내일', 1], ['모레', 2], ['3일 뒤', 3], ['1주 뒤', 7], ['다음주 월', 'w1'], ['다음주 화', 'w2'], ['다음주 수', 'w3'],
   ['다음주 목', 'w4'], ['다음주 금', 'w5'], ['2주 뒤', 14], ['1개월 뒤', 'm1']];
-const LIST_COLS = 'id,name,ceo,grade,stage,region,district,industry,cash,retained,next_at,last_contact_at,assignee,account_status,starred';
+const LIST_COLS = 'id,name,ceo,grade,stage,region,district,industry,cash,retained,assets,equity,revenue,op_income,next_at,last_contact_at,assignee,account_status,starred';
 const PAGE = 50;
 
 const S = {
   session: null, me: null, members: [], mm: {},
-  list: { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', rows: [], count: 0 },
+  list: { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', amt: 'cash', min: '', max: '', rows: [], count: 0 },
   todayMine: false, planMine: false, planFrom: 0, dealKind: '', districts: [],
 };
 
@@ -866,6 +866,8 @@ async function renderToday() {
 }
 
 // ───────── 기업 목록 ─────────
+const AMT_COLS = { cash: '현금성자산', retained: '잉여금', assets: '총자산', equity: '자본총계', revenue: '매출액', op_income: '영업이익' };
+const amtNum = (v) => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return Number.isFinite(n) ? n : null; };
 function applyFilters(q) {
   const L = S.list;
   if (L.q) {
@@ -876,6 +878,9 @@ function applyFilters(q) {
   if (L.region) q = q.eq('region', L.region);
   if (L.district) q = q.eq('district', L.district);
   if (L.grade) q = q.eq('grade', L.grade);
+  const ac = AMT_COLS[L.amt] ? L.amt : 'cash', lo = amtNum(L.min), hi = amtNum(L.max);
+  if (lo != null) q = q.gte(ac, lo);
+  if (hi != null) q = q.lte(ac, hi);
   if (L.acct === 'none') q = q.like('account_status', '계좌없음%');
   if (L.acct === 'check') q = q.eq('account_status', '대조필요');
   if (L.acct === 'have') q = q.eq('account_status', '계좌보유');
@@ -888,7 +893,7 @@ function applyFilters(q) {
 async function fetchList(append = false) {
   const L = S.list, from = append ? L.rows.length : 0;
   let q = applyFilters(sb.from('companies').select(LIST_COLS, { count: 'exact' }));
-  const sorts = { cash: ['cash', false], retained: ['retained', false], next: ['next_at', true], last: ['last_contact_at', false], name: ['name', true] };
+  const sorts = { cash: ['cash', false], retained: ['retained', false], assets: ['assets', false], revenue: ['revenue', false], next: ['next_at', true], last: ['last_contact_at', false], name: ['name', true] };
   const [col, asc] = sorts[L.sort] || sorts.cash;
   q = q.order(col, { ascending: asc, nullsFirst: false }).order('id').range(from, from + PAGE - 1);
   const { data, count, error } = await q;
@@ -897,7 +902,7 @@ async function fetchList(append = false) {
 }
 function listRow(c) {
   return `<a class="list-row" href="#/c/${c.id}"><div class="row"><div class="grow t ellip">${c.starred ? '★ ' : ''}${esc(c.name)}</div>${gradeBadge(c.grade)} ${stageBadge(c.stage)}</div>
-    <div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '-')} · 현금성 ${eok(c.cash)}${c.retained != null ? ' · 잉여금 ' + eok(c.retained) : ''}</div>
+    <div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '-')} · 현금성 ${eok(c.cash)}${c.retained != null ? ' · 잉여금 ' + eok(c.retained) : ''}${!['cash', 'retained'].includes(S.list.amt) && AMT_COLS[S.list.amt] && c[S.list.amt] != null ? ` · ${AMT_COLS[S.list.amt]} ${eok(c[S.list.amt])}` : ''}</div>
     <div class="d row wrap" style="gap:6px">${acctBadge(c.account_status)} ${memberBadge(c.assignee)}
       ${c.next_at ? `<span class="${dueCls(c.next_at)}">다음 연락 ${rel(c.next_at)} ${hm(new Date(c.next_at))}</span>` : ''}
       ${c.last_contact_at ? `<span>최근 ${fmtDT(c.last_contact_at)}</span>` : ''}</div></a>`;
@@ -921,7 +926,10 @@ async function renderList() {
       <select data-f="district"><option value="">구·군 전체</option>${dists.map((d) => `<option value="${esc(d.district)}"${L.district === d.district ? ' selected' : ''}>${esc(d.district)}${L.region ? '' : ' (' + esc(d.region) + ')'} ${d.n}</option>`).join('')}</select>
       <select data-f="grade"><option value="">등급 전체</option>${['A', 'B', 'C'].map((g) => `<option${L.grade === g ? ' selected' : ''}>${g}</option>`).join('')}</select>
       <select data-f="acct"><option value="">계좌 전체</option><option value="none"${L.acct === 'none' ? ' selected' : ''}>계좌없음만</option><option value="have"${L.acct === 'have' ? ' selected' : ''}>계좌보유만</option></select>
-      <select data-f="sort"><option value="cash"${L.sort === 'cash' ? ' selected' : ''}>현금성자산 큰 순</option><option value="retained"${L.sort === 'retained' ? ' selected' : ''}>잉여금 큰 순</option><option value="next"${L.sort === 'next' ? ' selected' : ''}>다음 연락 빠른 순</option><option value="last"${L.sort === 'last' ? ' selected' : ''}>최근 접촉 순</option><option value="name"${L.sort === 'name' ? ' selected' : ''}>회사명 순</option></select>
+      <div class="amt"><select data-f="amt" aria-label="금액 기준">${Object.entries(AMT_COLS).map(([k, v]) => `<option value="${k}"${L.amt === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
+        <input id="amin" type="number" inputmode="decimal" step="any" placeholder="최소" value="${esc(L.min)}" aria-label="최소 금액(억)"><span>~</span>
+        <input id="amax" type="number" inputmode="decimal" step="any" placeholder="최대" value="${esc(L.max)}" aria-label="최대 금액(억)"><span class="muted">억</span></div>
+      <select data-f="sort"><option value="cash"${L.sort === 'cash' ? ' selected' : ''}>현금성자산 큰 순</option><option value="retained"${L.sort === 'retained' ? ' selected' : ''}>잉여금 큰 순</option><option value="assets"${L.sort === 'assets' ? ' selected' : ''}>총자산 큰 순</option><option value="revenue"${L.sort === 'revenue' ? ' selected' : ''}>매출액 큰 순</option><option value="next"${L.sort === 'next' ? ' selected' : ''}>다음 연락 빠른 순</option><option value="last"${L.sort === 'last' ? ' selected' : ''}>최근 접촉 순</option><option value="name"${L.sort === 'name' ? ' selected' : ''}>회사명 순</option></select>
       <button class="btn sec" id="reset" type="button">필터 초기화</button>
     </div></div>
     <div class="card"><div class="row"><b id="cnt"></b><button class="btn sm sec right" id="assign">담당 일괄지정</button></div><div id="rows"></div><div id="more"></div></div>`;
@@ -932,13 +940,18 @@ async function renderList() {
     if ($('#mb')) $('#mb').onclick = async () => { $('#mb').disabled = true; await fetchList(true); draw(); };
   };
   const reload = async () => { await fetchList(); draw(); };
-  $('#sf').onsubmit = (e) => { e.preventDefault(); L.q = $('#q').value.trim(); reload(); };
+  const readAmt = () => { L.min = $('#amin').value.trim(); L.max = $('#amax').value.trim(); };
+  $('#sf').onsubmit = (e) => { e.preventDefault(); L.q = $('#q').value.trim(); readAmt(); reload(); };
+  ['#amin', '#amax'].forEach((id) => {
+    $(id).onchange = () => { readAmt(); reload(); };
+    $(id).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(id).blur(); } };
+  });
   $$('[data-f]').forEach((s) => (s.onchange = () => {
     L[s.dataset.f] = s.value;
     if (s.dataset.f === 'region') { L.district = ''; L._stale = true; renderList(); return; }
     reload();
   }));
-  $('#reset').onclick = () => { Object.assign(L, { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', _stale: true }); renderList(); };
+  $('#reset').onclick = () => { Object.assign(L, { q: '', stage: '', region: '', district: '', grade: '', acct: '', owner: '', sort: 'cash', amt: 'cash', min: '', max: '', _stale: true }); renderList(); };
   $('#assign').onclick = () => openBulkAssign();
   if (!L.rows.length || L._stale !== false) await fetchList();
   L._stale = false;
