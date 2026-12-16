@@ -48,7 +48,7 @@ const stageBadge = (s) => `<span class="badge s${Math.max(0, STAGES.indexOf(s))}
 const gradeBadge = (g) => (g ? `<span class="badge g-${esc(g)}">${esc(g)}</span>` : '');
 const acctBadge = (a) => (!a ? '' : a.startsWith('계좌없음') ? `<span class="badge acct">${esc(a)}</span>` : a === '계좌보유' ? `<span class="badge acct-y">계좌보유</span>` : '');
 const memberName = (id) => S.mm[id]?.name || '';
-const ulBadge = (src) => { const m = String(src || '').match(/울산연계\(자금관리 ([^)]+)\)/); return m ? `<span class="badge ul">울산연계 · 자금 ${esc(m[1])}</span>` : ''; };
+const ulBadge = (src) => { const s = String(src || ''), m = s.match(/울산연계\(자금관리 ([^)]+)\)/); if (m) return `<span class="badge ul">울산연계 · 자금 ${esc(m[1])}</span>`; const r = s.match(/지방본사\(([^)]+)\)/); return r ? `<span class="badge ul">본사 ${esc(r[1])} · 자금 서울 추정</span>` : ''; };
 const memberBadge = (id) => (id && S.mm[id] ? `<span class="badge mb${S.mm[id].idx}">${esc(S.mm[id].name)}</span>` : '');
 const other = () => S.members.find((m) => m.user_id !== S.me?.user_id);
 const telHref = (p) => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
@@ -893,6 +893,7 @@ function applyFilters(q) {
   if (L.owner === 'none') q = q.is('assignee', null);
   if (L.owner === 'star') q = q.eq('starred', true);
   if (L.owner === 'ulsan') q = q.like('source', '%울산연계%');
+  if (L.owner === 'remote') q = q.like('source', '%지방본사(%');
   return q;
 }
 async function fetchList(append = false) {
@@ -926,7 +927,7 @@ async function renderList() {
     <form class="search" id="sf"><input id="q" type="search" placeholder="회사명·대표자·사업자번호·전화·업종" value="${esc(L.q)}"><button class="btn">검색</button></form>
     <div class="filters">
       <select data-f="stage"><option value="">단계 전체</option>${STAGES.map((s) => `<option${L.stage === s ? ' selected' : ''}>${s}</option>`).join('')}</select>
-      <select data-f="owner"><option value="">담당 전체</option><option value="me"${L.owner === 'me' ? ' selected' : ''}>내 담당</option>${pt ? `<option value="pt"${L.owner === 'pt' ? ' selected' : ''}>${esc(pt.name)} 담당</option>` : ''}<option value="none"${L.owner === 'none' ? ' selected' : ''}>미배정</option><option value="star"${L.owner === 'star' ? ' selected' : ''}>★ 관심기업</option><option value="ulsan"${L.owner === 'ulsan' ? ' selected' : ''}>울산연계 (우선 접촉)</option></select>
+      <select data-f="owner"><option value="">담당 전체</option><option value="me"${L.owner === 'me' ? ' selected' : ''}>내 담당</option>${pt ? `<option value="pt"${L.owner === 'pt' ? ' selected' : ''}>${esc(pt.name)} 담당</option>` : ''}<option value="none"${L.owner === 'none' ? ' selected' : ''}>미배정</option><option value="star"${L.owner === 'star' ? ' selected' : ''}>★ 관심기업</option><option value="ulsan"${L.owner === 'ulsan' ? ' selected' : ''}>울산연계 (우선 접촉)</option><option value="remote"${L.owner === 'remote' ? ' selected' : ''}>지방본사·자금 서울 추정</option></select>
       <select data-f="region"><option value="">지역 전체</option>${regions.map((r) => `<option${L.region === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
       <select data-f="district"><option value="">구·군 전체</option>${dists.map((d) => `<option value="${esc(d.district)}"${L.district === d.district ? ' selected' : ''}>${esc(d.district)}${L.region ? '' : ' (' + esc(d.region) + ')'} ${d.n}</option>`).join('')}</select>
       <select data-f="grade"><option value="">등급 전체</option>${['A', 'B', 'C'].map((g) => `<option${L.grade === g ? ' selected' : ''}>${g}</option>`).join('')}</select>
