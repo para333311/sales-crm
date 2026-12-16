@@ -13,7 +13,7 @@ const DEAL_KINDS = ['계좌개설', '상품가입', '추가입금', '기타'];
 const PRODUCTS = ['주식', '채권', 'MMF', '펀드', 'RP', '발행어음', 'ELS/DLS', '신탁', '랩어카운트', 'CMA', '기타'];
 const NEXT = [['내일', 1], ['모레', 2], ['3일 뒤', 3], ['1주 뒤', 7], ['다음주 월', 'w1'], ['다음주 화', 'w2'], ['다음주 수', 'w3'],
   ['다음주 목', 'w4'], ['다음주 금', 'w5'], ['2주 뒤', 14], ['1개월 뒤', 'm1']];
-const LIST_COLS = 'id,name,ceo,grade,stage,region,district,industry,cash,retained,assets,equity,revenue,op_income,next_at,last_contact_at,assignee,account_status,starred';
+const LIST_COLS = 'id,name,ceo,grade,stage,region,district,industry,cash,retained,assets,equity,revenue,op_income,next_at,last_contact_at,assignee,account_status,starred,source';
 const PAGE = 50;
 
 const S = {
@@ -48,6 +48,7 @@ const stageBadge = (s) => `<span class="badge s${Math.max(0, STAGES.indexOf(s))}
 const gradeBadge = (g) => (g ? `<span class="badge g-${esc(g)}">${esc(g)}</span>` : '');
 const acctBadge = (a) => (!a ? '' : a.startsWith('계좌없음') ? `<span class="badge acct">${esc(a)}</span>` : a === '계좌보유' ? `<span class="badge acct-y">계좌보유</span>` : '');
 const memberName = (id) => S.mm[id]?.name || '';
+const ulBadge = (src) => { const m = String(src || '').match(/울산연계\(자금관리 ([^)]+)\)/); return m ? `<span class="badge ul">울산연계 · 자금 ${esc(m[1])}</span>` : ''; };
 const memberBadge = (id) => (id && S.mm[id] ? `<span class="badge mb${S.mm[id].idx}">${esc(S.mm[id].name)}</span>` : '');
 const other = () => S.members.find((m) => m.user_id !== S.me?.user_id);
 const telHref = (p) => 'tel:' + String(p || '').replace(/[^\d+]/g, '');
@@ -891,6 +892,7 @@ function applyFilters(q) {
   if (L.owner === 'pt') q = q.eq('assignee', other()?.user_id || '00000000-0000-0000-0000-000000000000');
   if (L.owner === 'none') q = q.is('assignee', null);
   if (L.owner === 'star') q = q.eq('starred', true);
+  if (L.owner === 'ulsan') q = q.like('source', '%울산연계%');
   return q;
 }
 async function fetchList(append = false) {
@@ -906,7 +908,7 @@ async function fetchList(append = false) {
 function listRow(c) {
   return `<a class="list-row" href="#/c/${c.id}"><div class="row"><div class="grow t ellip">${c.starred ? '★ ' : ''}${esc(c.name)}</div>${gradeBadge(c.grade)} ${stageBadge(c.stage)}</div>
     <div class="d">${esc(c.district || c.region || '')} · ${esc(c.industry || '-')} · 현금성 ${eok(c.cash)}${c.retained != null ? ' · 잉여금 ' + eok(c.retained) : ''}${!['cash', 'retained'].includes(S.list.amt) && AMT_COLS[S.list.amt] && c[S.list.amt] != null ? ` · ${AMT_COLS[S.list.amt]} ${eok(c[S.list.amt])}` : ''}</div>
-    <div class="d row wrap" style="gap:6px">${acctBadge(c.account_status)} ${memberBadge(c.assignee)}
+    <div class="d row wrap" style="gap:6px">${ulBadge(c.source)} ${acctBadge(c.account_status)} ${memberBadge(c.assignee)}
       ${c.next_at ? `<span class="${dueCls(c.next_at)}">다음 연락 ${rel(c.next_at)} ${hm(new Date(c.next_at))}</span>` : ''}
       ${c.last_contact_at ? `<span>최근 ${fmtDT(c.last_contact_at)}</span>` : ''}</div></a>`;
 }
@@ -924,7 +926,7 @@ async function renderList() {
     <form class="search" id="sf"><input id="q" type="search" placeholder="회사명·대표자·사업자번호·전화·업종" value="${esc(L.q)}"><button class="btn">검색</button></form>
     <div class="filters">
       <select data-f="stage"><option value="">단계 전체</option>${STAGES.map((s) => `<option${L.stage === s ? ' selected' : ''}>${s}</option>`).join('')}</select>
-      <select data-f="owner"><option value="">담당 전체</option><option value="me"${L.owner === 'me' ? ' selected' : ''}>내 담당</option>${pt ? `<option value="pt"${L.owner === 'pt' ? ' selected' : ''}>${esc(pt.name)} 담당</option>` : ''}<option value="none"${L.owner === 'none' ? ' selected' : ''}>미배정</option><option value="star"${L.owner === 'star' ? ' selected' : ''}>★ 관심기업</option></select>
+      <select data-f="owner"><option value="">담당 전체</option><option value="me"${L.owner === 'me' ? ' selected' : ''}>내 담당</option>${pt ? `<option value="pt"${L.owner === 'pt' ? ' selected' : ''}>${esc(pt.name)} 담당</option>` : ''}<option value="none"${L.owner === 'none' ? ' selected' : ''}>미배정</option><option value="star"${L.owner === 'star' ? ' selected' : ''}>★ 관심기업</option><option value="ulsan"${L.owner === 'ulsan' ? ' selected' : ''}>울산연계 (우선 접촉)</option></select>
       <select data-f="region"><option value="">지역 전체</option>${regions.map((r) => `<option${L.region === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}</select>
       <select data-f="district"><option value="">구·군 전체</option>${dists.map((d) => `<option value="${esc(d.district)}"${L.district === d.district ? ' selected' : ''}>${esc(d.district)}${L.region ? '' : ' (' + esc(d.region) + ')'} ${d.n}</option>`).join('')}</select>
       <select data-f="grade"><option value="">등급 전체</option>${['A', 'B', 'C'].map((g) => `<option${L.grade === g ? ' selected' : ''}>${g}</option>`).join('')}</select>
@@ -1006,7 +1008,7 @@ async function renderCompany(id) {
 
   if (my !== S.rid) return;
   view().innerHTML = `<div class="card">
-      <div class="row wrap">${gradeBadge(c.grade)} ${acctBadge(c.account_status)} <span class="muted">${esc(c.source || '')}</span>
+      <div class="row wrap">${ulBadge(c.source)} ${gradeBadge(c.grade)} ${acctBadge(c.account_status)} <span class="muted">${esc(c.source || '')}</span>
         <button class="btn sm sec right" id="star">${c.starred ? '★ 관심' : '☆ 관심'}</button></div>
       <div class="two" style="margin-top:10px">
         <div><label style="margin-top:0">영업 단계</label><select id="stage">${STAGES.map((s) => `<option${s === c.stage ? ' selected' : ''}>${s}</option>`).join('')}</select></div>
