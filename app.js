@@ -1494,12 +1494,19 @@ async function renderSettings() {
     <div class="card"><h3>휴지통</h3><div class="muted">실수로 지운 기록·예약·성사·기업을 30일 안에 되살립니다.</div><div class="btns"><a class="btn sec" href="#/trash">휴지통 열기</a></div></div>
     <div class="card"><h3>내보내기 (백업)</h3><div class="btns"><button class="btn sec" data-exp="companies">기업</button><button class="btn sec" data-exp="activities">활동 기록</button><button class="btn sec" data-exp="deals">성사 기록</button></div>
       <div class="muted" style="margin-top:6px">엑셀에서 열리는 CSV 파일로 저장됩니다.</div></div>
-    <div class="card"><div class="btns"><button class="btn warn" id="lo">로그아웃</button></div></div>`;
+    <div class="card"><div class="btns"><button class="btn sec" id="pwc">비밀번호 변경</button><button class="btn warn" id="lo">로그아웃</button></div></div>`;
   $('#rn').onclick = async () => {
     const n = prompt('표시할 이름', S.me.name); if (!n?.trim()) return;
     must(await sb.from('members').update({ name: n.trim() }).eq('user_id', S.me.user_id)); S.me.name = n.trim(); renderSettings();
   };
   $('#lo').onclick = () => sb.auth.signOut();
+  $('#pwc').onclick = async () => {
+    const a = prompt('새 비밀번호 (6자 이상)'); if (a == null) return;
+    if (a.length < 6) return toast('6자 이상으로 입력해 주세요.');
+    if (prompt('새 비밀번호를 한 번 더 입력해 주세요') !== a) return toast('두 번 입력한 비밀번호가 다릅니다.');
+    const { error } = await sb.auth.updateUser({ password: a });
+    toast(error ? '오류: ' + error.message : '비밀번호를 바꿨습니다.', 4000);
+  };
   if ($('#pon')) $('#pon').onclick = () => enablePush().then(renderSettings);
   if ($('#poff')) $('#poff').onclick = async () => { const s = thisSub; await sb.from('push_subs').delete().eq('endpoint', s.endpoint); await s.unsubscribe(); renderSettings(); };
   if ($('#ptest')) $('#ptest').onclick = async () => { const reg = await navigator.serviceWorker.ready; reg.showNotification('영업노트 테스트', { body: '이 기기에서 알림을 받을 수 있습니다.', icon: 'icons/icon-192.png' }); };
