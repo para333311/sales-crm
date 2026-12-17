@@ -158,6 +158,14 @@ window.addEventListener('hashchange', () => {
 const rerender = async () => { const back = S.afterSave; S.afterSave = null; await route(); if (back) openDrill(back); };
 
 // ───────── 로그인 ─────────
+const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+// 로그인에 성공하면 이메일을 기억하고, 브라우저 비밀번호 관리자에 저장을 요청한다 (앱이 비밀번호를 따로 보관하지 않는다)
+function saveCred(email, password, name) {
+  try { localStorage.setItem('yn_email', email); } catch {}
+  if (window.PasswordCredential && navigator.credentials) {
+    try { navigator.credentials.store(new PasswordCredential({ id: email, password, name: name || email })).catch(() => {}); } catch {}
+  }
+}
 function renderLogin(mode = 'login') {
   $('#tabs').hidden = true; setTitle('영업노트');
   view().innerHTML = `<div class="login card">
@@ -165,12 +173,23 @@ function renderLogin(mode = 'login') {
     <div class="tabs2"><button data-m="login" class="${mode === 'login' ? 'on' : ''}">로그인</button><button data-m="signup" class="${mode === 'signup' ? 'on' : ''}">처음 가입</button></div>
     <form id="authf">
       ${mode === 'signup' ? '<label>이름</label><input name="name" required placeholder="예: 장세은">' : ''}
-      <label>이메일</label><input name="email" type="email" required autocomplete="username">
-      <label>비밀번호 (6자 이상)</label><input name="pw" type="password" required minlength="6" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">
+      <label for="aem">이메일</label><input id="aem" name="email" type="email" required autocomplete="username" value="${esc(lsGet('yn_email'))}">
+      <label for="apw">비밀번호 (6자 이상)</label><div class="pwbox"><input id="apw" name="pw" type="password" required minlength="6" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}"><button type="button" id="pweye" aria-label="비밀번호 보이기">보기</button></div>
       <div class="btns"><button class="btn block">${mode === 'signup' ? '가입하고 시작' : '로그인'}</button></div>
       ${mode === 'signup' ? '<p class="muted">먼저 가입한 2명(본인·파트너)만 데이터를 볼 수 있습니다.</p>' : ''}
     </form></div>`;
   $$('.tabs2 button').forEach((b) => (b.onclick = () => renderLogin(b.dataset.m)));
+  $('#pweye').onclick = () => {
+    const i = $('#apw'), show = i.type === 'password';
+    i.type = show ? 'text' : 'password';
+    $('#pweye').textContent = show ? '숨기기' : '보기';
+    $('#pweye').setAttribute('aria-label', show ? '비밀번호 숨기기' : '비밀번호 보이기');
+  };
+  if (mode === 'login' && window.PasswordCredential && navigator.credentials) {
+    navigator.credentials.get({ password: true, mediation: 'optional' }).then((c) => {
+      if (c && c.password && $('#apw') && !$('#apw').value) { $('#aem').value = c.id; $('#apw').value = c.password; }
+    }).catch(() => {});
+  }
   $('#authf').onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.target), email = f.get('email').trim(), password = f.get('pw');
@@ -187,6 +206,7 @@ function renderLogin(mode = 'login') {
         const r = await sb.auth.signInWithPassword({ email, password });
         if (r.error) throw r.error;
       }
+      saveCred(email, password, f.get('name'));
     } catch (err) {
       toast(/Invalid login/i.test(err.message) ? '이메일 또는 비밀번호가 맞지 않습니다.' : '오류: ' + err.message, 4000);
       btn.disabled = false;
@@ -1505,6 +1525,7 @@ async function renderSettings() {
     if (a.length < 6) return toast('6자 이상으로 입력해 주세요.');
     if (prompt('새 비밀번호를 한 번 더 입력해 주세요') !== a) return toast('두 번 입력한 비밀번호가 다릅니다.');
     const { error } = await sb.auth.updateUser({ password: a });
+    if (!error) { const { data } = await sb.auth.getUser(); if (data?.user?.email) saveCred(data.user.email, a, S.me?.name); }
     toast(error ? '오류: ' + error.message : '비밀번호를 바꿨습니다.', 4000);
   };
   if ($('#pon')) $('#pon').onclick = () => enablePush().then(renderSettings);
