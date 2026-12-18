@@ -39,6 +39,7 @@ if (!targets.length) { await status(`밴드 ${bands.length}개 중 이름이 맞
 
 // 2) 새 글 → 전단채 글만 저장
 const since = Date.now() - DAYS * 864e5;
+const firstRun = !(must(await sb.from('band_posts').select('post_key').limit(1)).length); // 첫 실행은 저장만, 알림 없음
 const known = new Set(must(await sb.from('band_posts').select('post_key').gte('posted_at', new Date(since).toISOString())).map((r) => r.post_key));
 const fresh = [];
 for (const b of targets) {
@@ -72,32 +73,58 @@ async function all(table, cols, f = (q) => q) {
 }
 const cos = await all('companies', 'id,name,cash,account_status,stage,starred,last_contact_at,assignee', (q) => q.not('cash', 'is', null).neq('stage', '거절'));
 const CP_PROD = /전단채|전자단기|단기사채|기업어음|\bCP\b|STB|ABCP/i;
-const hold = await all('holdings', 'company_id,product,maturity_on').catch(() => []);
-const deals = await all('deals', 'company_id,kind,product');
+const hold = await all('holdings', 'company_id,product,currency,amount,rate,maturity_on').catch(() => []);
+const deals = await all('deals', 'company_id,kind,product,maturity_on');
+const sig60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+const sigs = await all('signals', 'company_id,label,filed_on', (q) => q.eq('cat', 'inflow').gte('filed_on', sig60).not('company_id', 'is', null)).catch(() => []);
 const now = Date.now();
-const hBy = {}, dBy = {};
+const hBy = {}, dBy = {}, sBy = {};
 hold.forEach((h) => (hBy[h.company_id] ||= []).push(h));
 deals.forEach((d) => (dBy[d.company_id] ||= []).push(d));
+sigs.forEach((x) => (sBy[x.company_id] ||= []).push(x));
 const norm = (s) => String(s || '').replace(/\(주\)|㈜|주식회사|\s/g, '').toLowerCase();
 
+const md = (d) => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+const dd = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
+const today = new Date(now + 9 * 36e5).toISOString().slice(0, 10);
+const eok = (man) => (man >= 10000 ? `${Math.round(man / 1000) / 10}억` : `${Math.round(man).toLocaleString('ko-KR')}만`);
+
+// 점수가 높을수록 먼저 제안. 이유 문장은 앱에 그대로 보입니다.
 function score(c, it) {
   const why = []; let s = 0;
   if (it.issuer && norm(c.name).includes(norm(it.issuer))) return null; // 발행사 자신은 제외
-  if (c.account_status === '계좌보유') { s += 40; why.push('당사 계좌 보유'); }
-  const dl = (dBy[c.id] || []).filter((d) => CP_PROD.test(d.product || ''));
-  if (dl.length) { s += 25; why.push('전단채·CP 가입 이력'); }
-  const hs = hBy[c.id] || [];
-  if (hs.some((h) => CP_PROD.test(h.product || ''))) { s += 20; why.push('타사 전단채·CP 보유'); }
-  const soon = hs.map((h) => h.maturity_on && Math.round((new Date(h.maturity_on) - now) / 864e5)).filter((n) => n != null && n >= -3 && n <= 30).sort((a, b) => a - b)[0];
-  if (soon != null) { s += 25; why.push(`타사 자산 만기 ${soon <= 0 ? '도래' : 'D-' + soon}`); }
-  if (['관심', '세미나참석', '계좌개설', '상품가입', '관리중'].includes(c.stage)) { s += 15; why.push(`단계 ${c.stage}`); }
-  if (c.starred) { s += 10; why.push('관심 표시'); }
-  const ld = c.last_contact_at ? Math.round((now - new Date(c.last_contact_at)) / 864e5) : null;
-  if (ld != null && ld <= 30) { s += 10; why.push(`최근 접촉 ${ld}일 전`); }
   const cash = +c.cash || 0;
-  if (cash >= 1000) s += 15; else if (cash >= 300) s += 10; else if (cash >= 100) s += 5;
-  why.push(`현금성 ${Math.round(cash).toLocaleString('ko-KR')}억`);
   if (it.amount && cash < it.amount) return null; // 물량보다 현금이 적으면 제외
+  if (c.account_status === '계좌보유') { s += 40; why.push('당사 계좌 보유'); }
+  const hs = hBy[c.id] || [];
+  // 1) 보유 자산 만기가 발행일 ±2주 → 재투자 수요
+  const at = it.issue_on || today;
+  const near = hs.filter((h) => h.maturity_on && Math.abs(dd(at, h.maturity_on)) <= 14).sort((a, b) => Math.abs(dd(at, a.maturity_on)) - Math.abs(dd(at, b.maturity_on)))[0];
+  if (near) { s += 30; why.push(`보유 ${near.product || '자산'} ${md(near.maturity_on)} 만기${near.amount ? ' ' + eok(+near.amount) : ''}`); }
+  else {
+    const soon = hs.filter((h) => h.maturity_on && dd(today, h.maturity_on) >= -3 && dd(today, h.maturity_on) <= 30).sort((a, b) => a.maturity_on.localeCompare(b.maturity_on))[0];
+    if (soon) { s += 15; why.push(`보유 자산 ${md(soon.maturity_on)} 만기`); }
+  }
+  // 2) 최근 60일 자금 유입 공시
+  const sg = (sBy[c.id] || []).sort((a, b) => b.filed_on.localeCompare(a.filed_on))[0];
+  if (sg) { s += 25; why.push(`공시 ${sg.label || '자금 유입'} ${md(sg.filed_on)}`); }
+  // 3) 당사 가입 상품 만기 도래
+  const dl = dBy[c.id] || [];
+  const dm = dl.filter((d) => d.maturity_on && dd(today, d.maturity_on) >= -7 && dd(today, d.maturity_on) <= 30).sort((a, b) => a.maturity_on.localeCompare(b.maturity_on))[0];
+  if (dm) { s += 20; why.push(`당사 ${dm.product || dm.kind} ${md(dm.maturity_on)} 만기`); }
+  // 4) 보유 금리가 상품 금리보다 낮음 → 갈아타기
+  const low = hs.filter((h) => h.rate != null && (h.currency || 'KRW') === 'KRW' && +h.rate < it.rate).sort((a, b) => a.rate - b.rate)[0];
+  if (low) { s += 10; why.push(`보유 금리 ${+low.rate}% < ${it.rate}%`); }
+  if (dl.some((d) => CP_PROD.test(d.product || ''))) { s += 15; why.push('전단채·CP 가입 이력'); }
+  else if (hs.some((h) => CP_PROD.test(h.product || ''))) { s += 10; why.push('타사 전단채·CP 보유'); }
+  if (['관심', '세미나참석', '계좌개설', '상품가입', '관리중'].includes(c.stage)) { s += 10; why.push(`단계 ${c.stage}`); }
+  if (c.starred) s += 5;
+  const ld = c.last_contact_at ? Math.round((now - new Date(c.last_contact_at)) / 864e5) : null;
+  if (ld != null && ld <= 30) { s += 5; why.push(`최근 접촉 ${ld}일 전`); }
+  // 5) 현금이 물량 대비 넉넉할수록
+  const ratio = it.amount ? cash / it.amount : 0;
+  if (ratio >= 10 || cash >= 1000) s += 15; else if (ratio >= 3 || cash >= 300) s += 10; else if (cash >= 100) s += 5;
+  why.push(`현금성 ${Math.round(cash).toLocaleString('ko-KR')}억`);
   return { s, why };
 }
 
@@ -108,8 +135,10 @@ for (const { post, items } of fresh) {
   must(await sb.from('band_posts').upsert(post, { onConflict: 'post_key' }));
   if (REPARSE) must(await sb.from('cp_items').delete().eq('post_key', post.post_key));
   for (const [idx, it] of items.entries()) {
-    const row = must(await sb.from('cp_items').upsert({ post_key: post.post_key, idx, ...it }, { onConflict: 'post_key,idx' }).select('id'))[0];
+    const { issuer, rating, rate, maturity_on, tenor_days, amount, note } = it;
+    const row = must(await sb.from('cp_items').upsert({ post_key: post.post_key, idx, issuer, rating, rate, maturity_on, tenor_days, amount, note }, { onConflict: 'post_key,idx' }).select('id'))[0];
     nItems++;
+    if (it.direction === '사자') continue; // 우리가 사는 물건은 고객 제안 대상이 아님
     const ranked = cos.map((c) => ({ c, r: score(c, it) })).filter((x) => x.r && x.r.s >= MIN_SCORE)
       .sort((a, b) => b.r.s - a.r.s || (+b.c.cash || 0) - (+a.c.cash || 0)).slice(0, TOP);
     if (ranked.length) {
@@ -122,7 +151,8 @@ for (const { post, items } of fresh) {
 }
 console.log(`상품 ${nItems}건, 추천 ${nMatch}건 저장`);
 await status(`밴드 ${targets.length}개 확인, 전단채 글 ${fresh.length}건, 상품 ${nItems}건, 추천 ${nMatch}건`);
-if (nItems && process.env.NO_PUSH !== '1') {
+if (firstRun) console.log('첫 실행이라 알림은 보내지 않습니다');
+if (nItems && !firstRun && process.env.NO_PUSH !== '1') {
   const n = await push([], { title: `전단채 ${nItems}건 · 추천 ${nMatch}곳`, body: summary.slice(0, 5).join('\n') + (summary.length > 5 ? `\n외 ${summary.length - 5}건` : ''), url: './#/cp', tag: 'cp' });
   console.log('푸시', n, '대');
 }

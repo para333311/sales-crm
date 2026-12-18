@@ -692,6 +692,18 @@ function toastUndo(msg, fn) {
 // ───────── 전단채 추천 (밴드) ─────────
 const cpText = (it) => [it.issuer || '발행사 미상', it.rating, it.rate != null ? `${it.rate}%` : '',
   it.maturity_on ? `만기 ${fmtD(it.maturity_on)}` : '', it.tenor_days ? `${it.tenor_days}일` : '', it.amount ? `${eok(it.amount)}` : ''].filter(Boolean).join(' · ');
+// 고객 안내 문구: 상품 조건만 담고 보장 표현은 쓰지 않음. 밴드 원문은 넣지 않음
+const cpPitch = (it) => {
+  const kind = (it.note || '').match(/^(ABSTB|ABCP|STB|CP)\b/)?.[1];
+  const iss = (it.note || '').match(/발행 (\d{1,2}\/\d{1,2})/)?.[1];
+  const mat = it.maturity_on ? `${it.maturity_on.slice(0, 4) !== String(new Date().getFullYear()) ? it.maturity_on.slice(2, 4) + '/' : ''}${+it.maturity_on.slice(5, 7)}/${+it.maturity_on.slice(8, 10)}` : '';
+  return [`안녕하세요, SK증권 ${S.me?.name || ''}입니다. 단기 자금 운용 상품 안내드립니다.`,
+    `- 상품: ${it.issuer || '전자단기사채'}${kind ? ` (${kind})` : ''}${it.rating ? ` · 신용등급 ${it.rating}` : ''}`,
+    (iss || mat) ? `- 기간: ${iss ? iss + ' ~ ' : ''}${mat}${it.tenor_days ? ` (${it.tenor_days}일)` : ''}` : (it.tenor_days ? `- 기간: ${it.tenor_days}일` : ''),
+    it.rate != null ? `- 금리: 연 ${it.rate}% (세전, 발행 조건 기준)` : '',
+    it.amount ? `- 물량: ${eok(it.amount)} 한정, 소진 시 마감` : '',
+    '원금과 수익이 보장되지 않는 상품이며, 자세한 조건과 위험은 통화로 설명드리겠습니다.'].filter(Boolean).join('\n');
+};
 async function cpWaiting() {
   const since = new Date(Date.now() - 7 * 864e5).toISOString();
   const items = await softRows(sb.from('cp_items').select('id').gte('created_at', since));
@@ -711,7 +723,7 @@ async function renderCP() {
   }
   const items = r.data || [];
   const [ms, unread] = await Promise.all([
-    items.length ? softRows(sb.from('cp_matches').select('id,item_id,company_id,score,reasons,status,reviewed_by,companies(id,name,assignee,stage,grade)').in('item_id', items.map((i) => i.id)).order('score', { ascending: false })) : [],
+    items.length ? softRows(sb.from('cp_matches').select('id,item_id,company_id,score,reasons,status,reviewed_by,companies(id,name,assignee,stage,grade,phone,direct_phone)').in('item_id', items.map((i) => i.id)).order('score', { ascending: false })) : [],
     softRows(sb.from('band_posts').select('post_key,band_name,author,posted_at,content').eq('status', 'none').gte('posted_at', since).order('posted_at', { ascending: false }).limit(10)),
   ]);
   if (my !== S.rid) return;
@@ -721,12 +733,13 @@ async function renderCP() {
   const ord = { new: 0, proposed: 1, excluded: 2 };
   const wait = ms.filter((m) => m.status === 'new').length;
   const mRow = (m, it) => {
-    const c = m.companies || {};
+    const c = m.companies || {}, ph = firstPhone(c.direct_phone || c.phone);
+    const tools = `${ph ? `<a class="btn sm sec" href="${telHref(ph)}">전화</a>` : ''}<button class="btn sm sec" data-cpmsg="${m.id}">문구</button>`;
     const btn = m.status === 'new'
       ? `<button class="btn sm ok" data-cpok="${m.id}">제안</button><button class="btn sm sec" data-cpno="${m.id}">제외</button>`
       : `<span class="badge${m.status === 'proposed' ? ' hk' : ''}">${m.status === 'proposed' ? '제안함' : '제외함'}</span><button class="linkbtn" data-cpundo="${m.id}">되돌리기</button>`;
     return `<div class="cp-m${m.status === 'excluded' ? ' done' : ''}"><div class="grow"><a class="t" href="#/c/${c.id}">${esc(c.name || '')}</a> ${c.stage ? stageBadge(c.stage) : ''} ${memberBadge(c.assignee)} <span class="muted">${m.score}점</span>
-      <div class="d">${esc(m.reasons || '')}</div></div><div class="row" style="gap:4px">${btn}</div></div>`;
+      <div class="d">${esc(m.reasons || '')}</div></div><div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">${tools}${btn}</div></div>`;
   };
   const list = items.map((it) => {
     const all = (by[it.id] || []).sort((a, b) => ord[a.status] - ord[b.status] || b.score - a.score);
@@ -738,7 +751,7 @@ async function renderCP() {
       ${shown.length ? shown.map((m) => mRow(m, it)).join('') : `<div class="muted" style="padding:6px 8px">추천할 기업이 없습니다 (계좌·이력·단계 점수 40점 미만)</div>`}</div>`;
   }).join('');
   view().innerHTML = `<div class="card"><h3>밴드 전단채 → 제안할 기업<span class="cnt">최근 14일 · 검토 대기 ${wait}곳</span></h3>
-      <div class="muted">점수: 당사 계좌 40 · 전단채 가입 이력 25 · 타사 만기 30일 안 25 · 타사 전단채 보유 20 · 단계 15 · 관심 10 · 최근 접촉 10 · 현금 규모 5~15.<br>[제안]을 누르면 내일 10시 연락 예약이 같이 들어갑니다.</div>
+      <div class="muted">점수: 당사 계좌 40 · 보유 자산 만기가 발행일 ±2주 30 · 최근 60일 자금 유입 공시 25 · 당사 상품 만기 도래 20 · 보유 금리가 상품보다 낮음 10 · 전단채 이력 10~15 · 단계 10 · 현금 규모 5~15. 현금이 물량보다 적으면 빼고, 우리가 사는(사자) 물건은 추천하지 않습니다.<br>[문구]는 고객에게 보낼 조건 안내를 복사합니다(밴드 원문은 넣지 않음). [제안]을 누르면 내일 10시 연락 예약이 같이 들어갑니다.</div>
       <div class="btns"><button class="btn sm sec" id="cpall">${S.cpAll ? '제외한 곳 숨기기' : '제외한 곳도 보기'}</button></div></div>
     <div class="card">${items.length ? list : '<div class="muted">최근 14일 동안 읽어 온 전단채가 없습니다. 밴드 연결 후 평일 8시~19시에 한 시간마다 확인합니다.</div>'}</div>
     ${unread.length ? `<div class="card"><h3>읽지 못한 전단채 글<span class="cnt">${unread.length}건 · 형식이 달라 상품을 못 읽음</span></h3>${unread.map((u) => `<details class="list-row"><summary>${esc(u.band_name || '')} · ${esc(u.author || '')} · ${fmtDT(u.posted_at)}</summary><div class="d" style="white-space:pre-wrap">${esc(cut(u.content || '', 1500))}</div></details>`).join('')}</div>` : ''}`;
@@ -753,6 +766,11 @@ async function renderCP() {
     const due = addDays(sod(), 1); due.setHours(10, 0, 0, 0);
     must(await sb.from('followups').insert({ company_id: m.company_id, due_at: due.toISOString(), note: `전단채 제안: ${cpText(it)}`, owner: c.assignee || S.me.user_id }));
     toast('제안 대상으로 표시하고 내일 10시 연락 예약을 넣었습니다', 3000); rerender();
+  }));
+  $$('[data-cpmsg]').forEach((b) => (b.onclick = async () => {
+    const t = cpPitch(itemOf(findM(b.dataset.cpmsg)));
+    try { await navigator.clipboard.writeText(t); toast('안내 문구를 복사했습니다. 보내기 전에 한 번 읽어 주세요', 3000); }
+    catch { openSheet(`<h2>안내 문구</h2><div class="sub">길게 눌러 복사하세요</div><textarea style="width:100%;min-height:180px">${esc(t)}</textarea>`); }
   }));
   $$('[data-cpno]').forEach((b) => (b.onclick = async () => { b.disabled = true; await setSt(b.dataset.cpno, 'excluded'); rerender(); }));
   $$('[data-cpundo]').forEach((b) => (b.onclick = async () => { await setSt(b.dataset.cpundo, 'new'); toast('검토 대기로 되돌렸습니다. 넣었던 연락 예약은 일정에서 지워 주세요', 3500); rerender(); }));
@@ -797,9 +815,11 @@ async function renderManual() {
     <p class="muted">녹취 파일은 휴대폰 안에서만 읽고 영업노트 서버에 올리지 않습니다. 계좌번호·주민번호는 저장하지 마세요.</p>
     <h3>전단채 추천 (밴드)</h3>
     <ul>
-      <li>연결해 둔 네이버 밴드에 전단채(전자단기사채·CP) 글이 올라오면, 평일 8시~19시에 한 시간마다 읽어 <b>발행사·등급·금리·만기·물량</b>을 뽑습니다.</li>
-      <li>상품마다 제안할 만한 대상 기업을 최대 15곳 추천합니다. 당사 계좌 보유, 전단채 가입 이력, 타사 자산 만기 임박, 영업 단계, 최근 접촉, 현금 규모로 점수를 매기고 40점 이상만 보여 줍니다. 물량보다 현금이 적은 곳과 발행사 자신은 뺍니다.</li>
-      <li>오늘 탭의 <b>전단채 추천</b> 카드 → 회사마다 <b>제안</b>(내일 10시 연락 예약이 같이 들어감) 또는 <b>제외</b>. 잘못 누르면 <b>되돌리기</b>.</li>
+      <li>연결해 둔 네이버 밴드에 전단채(전자단기사채·CP) 글이 올라오면, 평일 8시~19시에 한 시간마다 읽어 <b>상품명·종류(ABSTB 등)·등급·발행일~만기·물량·금리·팔자/사자·기초자산·신용보강</b>을 뽑습니다. '＊상품명(A2+)' 아래 '- 12/23 ~ 27/3/23', '- 35억 4.30% 팔자'처럼 여러 줄로 쓴 글도 읽습니다.</li>
+      <li>상품마다 살 만한 기업을 최대 15곳 추천합니다. 먼저 보는 순서: ① 보유 자산 만기가 발행일 앞뒤 2주 안(재투자) ② 최근 60일 자금 유입 공시(유상증자·자산매각 등) ③ 당사 상품 만기 도래 ④ 보유 금리가 상품 금리보다 낮음 ⑤ 물량 대비 현금 여유. 당사 계좌·단계·전단채 이력도 더해 40점 이상만 보여 주고, 이유를 문장으로 붙입니다.</li>
+      <li>물량보다 현금이 적은 곳, 발행사 자신, 우리가 사는 물건(사자)은 추천하지 않습니다.</li>
+      <li>오늘 탭의 <b>전단채 추천</b> 카드 → 회사마다 <b>전화</b>, <b>문구</b>(고객에게 보낼 조건 안내 복사), <b>제안</b>(내일 10시 연락 예약이 같이 들어감), <b>제외</b>. 잘못 누르면 <b>되돌리기</b>.</li>
+      <li>안내 문구에는 상품 조건만 들어가고 밴드 원문·기초자산은 넣지 않습니다. 보장 표현은 쓰지 말고, 실제 권유는 전화로 합니다. 내부 글을 고객에게 그대로 보내도 되는지는 사내 규정을 따릅니다.</li>
       <li>사진으로만 올린 금리표는 읽지 못합니다. 글 형식을 못 읽은 글은 화면 아래 '읽지 못한 전단채 글'에 모아 둡니다.</li>
       <li>추천은 참고용입니다. 상품 적합성과 투자자 성향 확인은 기존 절차대로 해 주세요.</li>
     </ul>
