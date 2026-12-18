@@ -1,5 +1,6 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { renderJournal } from './journal.js';
+import { AI_PROMPT } from './prompt.js';
 import { buildReport, reportFileName } from './export.js';
 import { ZONES, zoneOf, zoneByKey, pickZone, cashEvents, pickCalls, VISIT_RE } from './daily.js';
 
@@ -135,7 +136,7 @@ async function route() {
   closeSheet();
   const h = location.hash || '#/today';
   const [, name, id] = h.split('/');
-  $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'c' ? 'list' : name === 'trash' ? 'settings' : name)));
+  $$('#tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (name === 'c' ? 'list' : name === 'trash' || name === 'manual' ? 'settings' : name === 'cp' ? 'today' : name)));
   window.scrollTo(0, 0);
   S.rid = (S.rid || 0) + 1;
   try {
@@ -146,6 +147,8 @@ async function route() {
     else if (name === 'settings') await renderSettings();
     else if (name === 'journal') await renderJournal(jctx());
     else if (name === 'trash') await renderTrash();
+    else if (name === 'cp') await renderCP();
+    else if (name === 'manual') await renderManual();
     else await renderToday();
   } catch (err) { console.error(err); view().innerHTML = `<div class="empty">불러오지 못했습니다. 네트워크를 확인해 주세요.<br><small>${esc(err.message || err)}</small></div>`; }
 }
@@ -400,39 +403,6 @@ async function exportReport(c, acts, fus, hold) {
 }
 
 // ───────── 미팅 정리 붙여넣기 ─────────
-const AI_PROMPT = `아래 미팅 정리본(또는 녹음 원문)을 영업노트 입력 양식으로 바꿔줘.
-규칙
-- [ ] 제목과 항목 이름(일시:, 유형: 등)은 그대로 둔다.
-- 모르는 칸은 비워 둔다. 추측해서 채우지 않는다.
-- 녹음 원문과 다르거나 확실하지 않은 숫자·상품명·날짜는 보유자산 표시 칸에 '확인'을 적는다.
-- 금액은 20억, 500만불처럼 단위를 붙인다.
-- 날짜는 2026-12-15 형식으로 쓴다. 만기를 연·월만 알면 2027-02처럼 쓴다.
-- 기한이 정해지지 않은 할 일은 기한 칸에 '수시'라고 쓴다.
-- 계좌번호·주민번호는 넣지 않는다.
-- 양식 밖의 설명은 붙이지 않는다.
-
-[접촉]
-일시:
-유형: (전화/방문/미팅/DM/문자/이메일/세미나 중 하나)
-상대:
-결과:
-내용: (회사 상황, 제시 상품·조건, 고객 반응, 전달한 것을 한 줄씩)
-
-[고객카드]
-거래 금융사:
-키맨: (이름 직함, 역할, 부재 일정)
-의사결정:
-회사 상황:
-니즈·공략:
-
-[보유자산]
-금융사 | 상품 | 금액 | 금리(%) | 만기 | 표시(핵심/확인) | 메모
-
-[할일]
-기한 | 할 일
-
----- 정리본 ----
-`;
 
 const SEC_ALIAS = { 접촉: 'act', 접촉기록: 'act', 고객카드: 'card', 고객: 'card', 보유자산: 'hold', 자산: 'hold', '자산·만기': 'hold', 할일: 'todo', '할 일': 'todo' };
 const ACT_KEYS = { 일시: 'at', 유형: 'kind', 상대: 'person', 결과: 'outcome', 내용: 'summary' };
@@ -514,16 +484,49 @@ function parseMeeting(text) {
   return out;
 }
 
+// 녹취 텍스트 파일 읽기: UTF-8이 깨지면 EUC-KR(한글 윈도우 메모장)로 다시 읽음
+async function readTextFile(f) {
+  const buf = await f.arrayBuffer();
+  let t = new TextDecoder('utf-8').decode(buf);
+  if ((t.match(/\uFFFD/g) || []).length > 5) { try { t = new TextDecoder('euc-kr').decode(buf); } catch {} }
+  return t.replace(/^\uFEFF/, '');
+}
+const meetPrompt = (c, raw, fileName) => `${AI_PROMPT}(회사: ${c.name} · 녹취 파일: ${fileName || '붙여넣음'} · 올린 날: ${ymd(new Date())} — 녹취에 날짜가 없으면 '다음 주' 같은 말은 올린 날 기준으로 계산)\n\n${raw.trim()}\n`;
+async function copyText(t, p) {
+  try { await navigator.clipboard.writeText(t); return true; }
+  catch { const ta = $('#pt', p); ta.value = t; ta.select(); try { document.execCommand('copy'); } catch {} return false; }
+}
+
 async function openPaste(companyId) {
   const [c, holdOK] = await Promise.all([sb.from('companies').select('*').eq('id', companyId).single().then(must), holdReady()]);
-  openSheet(`<h2>미팅 정리 붙여넣기</h2><div class="sub">${esc(c.name)} · 붙여넣은 글은 이 기기 안에서만 나눠지고, 외부로 보내지 않습니다</div>
-    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm sec" id="cpp">AI 정리 양식 복사</button><span class="muted">녹음 정리본과 함께 AI에게 주면 이 양식으로 바꿔 줍니다</span></div>
-    <textarea id="pt" style="min-height:220px;margin-top:8px" placeholder="[접촉]&#10;일시: 2026-12-09 14:00&#10;유형: 방문&#10;…&#10;&#10;[보유자산]&#10;하나증권 | 정기예금 | 20억 | | 2027-02 | 핵심,확인 | 월 이자 세후 680만원대&#10;&#10;[할일]&#10;2026-12-15 | 세미나 PDF 메일"></textarea>
+  let rec = null; // 올린 녹취 { name, text }
+  openSheet(`<h2>미팅 기록 정리</h2><div class="sub">${esc(c.name)} · 녹취는 이 기기 안에서만 읽고, 영업노트 서버로 보내지 않습니다</div>
+    <div class="step"><b>1</b> 녹취 텍스트 파일 올리기 <span class="muted">(다른 앱에서 동의받고 녹음한 뒤 받은 .txt)</span></div>
+    <input type="file" id="rf" accept=".txt,.text,.md,text/plain">
+    <div id="rinfo" class="muted" style="margin-top:6px"></div>
+    <div class="step"><b>2</b> 양식과 녹취를 함께 복사해 Claude 앱에 붙여넣기</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" id="cpr" disabled>양식+녹취 복사</button><a class="btn sm sec" href="https://claude.ai/new" target="_blank" rel="noopener">Claude 열기</a><button class="btn sm sec" id="cpp">양식만 복사</button></div>
+    <div class="step"><b>3</b> Claude가 정리한 결과를 아래에 붙여넣고 [나눠 보기]</div>
+    <textarea id="pt" style="min-height:200px;margin-top:4px" placeholder="[접촉]&#10;일시: 2026-12-09 14:00&#10;유형: 방문&#10;…&#10;&#10;[보유자산]&#10;하나증권 | 정기예금 | 20억 | | 2027-02 | 핵심,확인 | 월 이자 세후 680만원대&#10;&#10;[할일]&#10;2026-12-15 | 세미나 PDF 메일"></textarea>
     <div class="btns"><button class="btn sec" data-close>취소</button><button class="btn" id="go">나눠 보기</button></div>`, (p) => {
-    $('#cpp', p).onclick = async () => { try { await navigator.clipboard.writeText(AI_PROMPT); toast('양식을 복사했습니다'); } catch { $('#pt', p).value = AI_PROMPT; toast('복사가 막혀 아래 칸에 넣었습니다'); } };
+    $('#rf', p).onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      if (f.size > 3e6) { toast('파일이 너무 큽니다 (3MB 이하 텍스트 파일)'); return; }
+      const text = await readTextFile(f);
+      if (!text.trim()) { toast('파일에 글자가 없습니다. 텍스트(.txt) 파일인지 확인해 주세요.'); return; }
+      rec = { name: f.name, text };
+      $('#rinfo', p).textContent = `${f.name} · ${text.length.toLocaleString()}자 읽음`;
+      $('#cpr', p).disabled = false;
+    };
+    $('#cpr', p).onclick = async () => {
+      if (!rec) return;
+      const ok = await copyText(meetPrompt(c, rec.text, rec.name), p);
+      toast(ok ? '복사했습니다. Claude 앱에 붙여넣어 주세요' : '복사가 막혀 아래 칸에 넣었습니다. 길게 눌러 전체 복사해 주세요', 3500);
+    };
+    $('#cpp', p).onclick = async () => { const ok = await copyText(AI_PROMPT, p); toast(ok ? '양식을 복사했습니다' : '복사가 막혀 아래 칸에 넣었습니다'); };
     $('#go', p).onclick = async () => {
       const r = parseMeeting($('#pt', p).value);
-      if (!Object.keys(r.act).length && !Object.keys(r.card).length && !r.hold.length && !r.todo.length) { toast('[접촉] [고객카드] [보유자산] [할일] 제목을 찾지 못했습니다'); return; }
+      if (!Object.keys(r.act).length && !Object.keys(r.card).length && !r.hold.length && !r.todo.length) { toast('[접촉] [고객카드] [보유자산] [할일] 제목을 찾지 못했습니다. Claude가 정리한 결과를 붙여넣어 주세요', 4000); return; }
       const hold = holdOK ? must(await sb.from('holdings').select('*').eq('company_id', companyId)) : [];
       openPastePreview(c, r, hold, holdOK);
     };
@@ -686,6 +689,136 @@ function toastUndo(msg, fn) {
     try { if (await fn()) toast('되돌렸습니다'); } catch { /* must()가 안내 */ }
   };
 }
+// ───────── 전단채 추천 (밴드) ─────────
+const cpText = (it) => [it.issuer || '발행사 미상', it.rating, it.rate != null ? `${it.rate}%` : '',
+  it.maturity_on ? `만기 ${fmtD(it.maturity_on)}` : '', it.tenor_days ? `${it.tenor_days}일` : '', it.amount ? `${eok(it.amount)}` : ''].filter(Boolean).join(' · ');
+async function cpWaiting() {
+  const since = new Date(Date.now() - 7 * 864e5).toISOString();
+  const items = await softRows(sb.from('cp_items').select('id').gte('created_at', since));
+  if (!items.length) return { items: 0 };
+  const ms = await softRows(sb.from('cp_matches').select('id,companies(assignee)').eq('status', 'new').in('item_id', items.map((i) => i.id)));
+  return { items: items.length, wait: ms.length, mine: ms.filter((m) => m.companies?.assignee === S.me.user_id).length };
+}
+async function renderCP() {
+  const my = S.rid;
+  setTitle('전단채 추천', '<a href="#/today">오늘</a>');
+  const since = new Date(Date.now() - 14 * 864e5).toISOString();
+  const r = await sb.from('cp_items').select('id,post_key,issuer,rating,rate,maturity_on,tenor_days,amount,note,created_at,band_posts(band_name,author,posted_at,content,photos)')
+    .gte('created_at', since).order('created_at', { ascending: false }).order('idx').limit(80);
+  if (r.error) {
+    view().innerHTML = `<div class="card"><h3>전단채 추천 준비 중</h3><div class="muted">Supabase에서 <b>supabase/band.sql</b>을 한 번 실행하고, 밴드를 연결하면 여기에 나옵니다.<br>방법은 <a href="#/manual">사용설명서</a>의 '전단채 추천'에 있습니다.</div></div>`;
+    return;
+  }
+  const items = r.data || [];
+  const [ms, unread] = await Promise.all([
+    items.length ? softRows(sb.from('cp_matches').select('id,item_id,company_id,score,reasons,status,reviewed_by,companies(id,name,assignee,stage,grade)').in('item_id', items.map((i) => i.id)).order('score', { ascending: false })) : [],
+    softRows(sb.from('band_posts').select('post_key,band_name,author,posted_at,content').eq('status', 'none').gte('posted_at', since).order('posted_at', { ascending: false }).limit(10)),
+  ]);
+  if (my !== S.rid) return;
+  S.cpAll = S.cpAll || false;
+  const by = {};
+  ms.forEach((m) => (by[m.item_id] ||= []).push(m));
+  const ord = { new: 0, proposed: 1, excluded: 2 };
+  const wait = ms.filter((m) => m.status === 'new').length;
+  const mRow = (m, it) => {
+    const c = m.companies || {};
+    const btn = m.status === 'new'
+      ? `<button class="btn sm ok" data-cpok="${m.id}">제안</button><button class="btn sm sec" data-cpno="${m.id}">제외</button>`
+      : `<span class="badge${m.status === 'proposed' ? ' hk' : ''}">${m.status === 'proposed' ? '제안함' : '제외함'}</span><button class="linkbtn" data-cpundo="${m.id}">되돌리기</button>`;
+    return `<div class="cp-m${m.status === 'excluded' ? ' done' : ''}"><div class="grow"><a class="t" href="#/c/${c.id}">${esc(c.name || '')}</a> ${c.stage ? stageBadge(c.stage) : ''} ${memberBadge(c.assignee)} <span class="muted">${m.score}점</span>
+      <div class="d">${esc(m.reasons || '')}</div></div><div class="row" style="gap:4px">${btn}</div></div>`;
+  };
+  const list = items.map((it) => {
+    const all = (by[it.id] || []).sort((a, b) => ord[a.status] - ord[b.status] || b.score - a.score);
+    const shown = S.cpAll ? all : all.filter((m) => m.status !== 'excluded');
+    const bp = it.band_posts || {};
+    return `<div class="cp-item"><div class="cp-h">${esc(cpText(it))}</div>
+      <div class="muted">${esc(bp.band_name || '')}${bp.author ? ' · ' + esc(bp.author) : ''} · ${fmtDT(bp.posted_at || it.created_at)}${bp.photos?.length ? ` · 사진 ${bp.photos.length}장` : ''}</div>
+      <details><summary class="muted">원문 줄 보기</summary><div class="d" style="white-space:pre-wrap">${esc(it.note || '')}</div></details>
+      ${shown.length ? shown.map((m) => mRow(m, it)).join('') : `<div class="muted" style="padding:6px 8px">추천할 기업이 없습니다 (계좌·이력·단계 점수 40점 미만)</div>`}</div>`;
+  }).join('');
+  view().innerHTML = `<div class="card"><h3>밴드 전단채 → 제안할 기업<span class="cnt">최근 14일 · 검토 대기 ${wait}곳</span></h3>
+      <div class="muted">점수: 당사 계좌 40 · 전단채 가입 이력 25 · 타사 만기 30일 안 25 · 타사 전단채 보유 20 · 단계 15 · 관심 10 · 최근 접촉 10 · 현금 규모 5~15.<br>[제안]을 누르면 내일 10시 연락 예약이 같이 들어갑니다.</div>
+      <div class="btns"><button class="btn sm sec" id="cpall">${S.cpAll ? '제외한 곳 숨기기' : '제외한 곳도 보기'}</button></div></div>
+    <div class="card">${items.length ? list : '<div class="muted">최근 14일 동안 읽어 온 전단채가 없습니다. 밴드 연결 후 평일 8시~19시에 한 시간마다 확인합니다.</div>'}</div>
+    ${unread.length ? `<div class="card"><h3>읽지 못한 전단채 글<span class="cnt">${unread.length}건 · 형식이 달라 상품을 못 읽음</span></h3>${unread.map((u) => `<details class="list-row"><summary>${esc(u.band_name || '')} · ${esc(u.author || '')} · ${fmtDT(u.posted_at)}</summary><div class="d" style="white-space:pre-wrap">${esc(cut(u.content || '', 1500))}</div></details>`).join('')}</div>` : ''}`;
+  $('#cpall').onclick = () => { S.cpAll = !S.cpAll; rerender(); };
+  const findM = (id) => ms.find((m) => m.id === +id);
+  const itemOf = (m) => items.find((i) => i.id === m.item_id) || {};
+  const setSt = async (id, status) => must(await sb.from('cp_matches').update({ status, reviewed_by: status === 'new' ? null : S.me.user_id, reviewed_at: status === 'new' ? null : new Date().toISOString() }).eq('id', id));
+  $$('[data-cpok]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const m = findM(b.dataset.cpok), it = itemOf(m), c = m.companies || {};
+    await setSt(m.id, 'proposed');
+    const due = addDays(sod(), 1); due.setHours(10, 0, 0, 0);
+    must(await sb.from('followups').insert({ company_id: m.company_id, due_at: due.toISOString(), note: `전단채 제안: ${cpText(it)}`, owner: c.assignee || S.me.user_id }));
+    toast('제안 대상으로 표시하고 내일 10시 연락 예약을 넣었습니다', 3000); rerender();
+  }));
+  $$('[data-cpno]').forEach((b) => (b.onclick = async () => { b.disabled = true; await setSt(b.dataset.cpno, 'excluded'); rerender(); }));
+  $$('[data-cpundo]').forEach((b) => (b.onclick = async () => { await setSt(b.dataset.cpundo, 'new'); toast('검토 대기로 되돌렸습니다. 넣었던 연락 예약은 일정에서 지워 주세요', 3500); rerender(); }));
+}
+
+// ───────── 사용설명서 ─────────
+async function renderManual() {
+  setTitle('사용설명서', '<a href="#/settings">설정</a>');
+  view().innerHTML = `<div class="card manual">
+    <h3 style="margin-top:0">처음 시작</h3>
+    <ul>
+      <li>앱 주소: <a href="https://sseni2.github.io/sales-crm/" target="_blank" rel="noopener">sseni2.github.io/sales-crm</a> — 휴대폰에서 열고 <b>홈 화면에 추가</b>하면 앱처럼 씁니다. 컴퓨터 브라우저에서도 같은 화면입니다.</li>
+      <li>로그인: 이메일과 비밀번호. 비밀번호 칸의 <b>보기</b>로 입력한 글자를 확인할 수 있고, 로그인하면 휴대폰이 비밀번호 저장을 물어봅니다.</li>
+      <li>비밀번호 변경: 설정 탭 맨 아래 <b>비밀번호 변경</b>.</li>
+      <li>데이터는 본인과 영업 파트너 두 사람만 봅니다.</li>
+    </ul>
+    <h3>탭별로 하는 일</h3>
+    <ul>
+      <li><b>오늘</b> — 데일리 리포트, 기한 지남·오늘·내일 연락, 공시 신호, 전단채 추천, 방문 동선, 오늘 콜 추천, 다가오는 만기, 활동 숫자.</li>
+      <li><b>기업</b> — 대상 기업 검색. 단계·담당·지역·구·등급·계좌 여부·금액 조건(현금성자산·총자산·매출 등 억 단위)으로 거를 수 있습니다.</li>
+      <li><b>일정</b> — 앞으로 2주 연락 예약.</li>
+      <li><b>대시보드</b> — 담당자별 실적과 성사 기록.</li>
+      <li><b>일지</b> — 기간을 정해 영업일지를 만들고 메일·엑셀로 보냅니다.</li>
+      <li><b>설정</b> — 이름, 알림, 엑셀 가져오기, 사용설명서, 휴지통, 내보내기, 비밀번호.</li>
+    </ul>
+    <h3>기업 화면</h3>
+    <ul>
+      <li><b>전화</b>를 누르고 통화를 마친 뒤 앱으로 돌아오면 통화 기록 창이 저절로 뜹니다.</li>
+      <li><b>＋ 통화·활동 기록</b>: 전화·방문·미팅 내용을 계속 쌓습니다. 기록마다 수정·삭제가 됩니다.</li>
+      <li><b>다음 연락 예약</b>: 날짜를 넣으면 그날 아침 알림이 옵니다.</li>
+      <li><b>성사 기록</b>: 계좌개설·상품가입과 만기를 적습니다.</li>
+      <li>고객 카드(거래 금융사·키맨·회사 상황·니즈)와 타사 보유자산·만기를 따로 관리합니다.</li>
+    </ul>
+    <h3>미팅 녹취로 기록 만들기</h3>
+    <ol>
+      <li>미팅 때 상대방 동의를 받고 <b>다른 녹음 앱</b>으로 녹음한 뒤, 그 앱에서 받아쓴 글을 <b>텍스트(.txt) 파일</b>로 저장합니다.</li>
+      <li>기업 화면 → <b>미팅 녹취·정리 올리기</b> → 파일을 고르고 <b>양식+녹취 복사</b>.</li>
+      <li><b>Claude 열기</b>를 눌러 붙여넣으면 영업노트 양식으로 정리해 줍니다.</li>
+      <li>정리된 결과를 복사해 아래 칸에 붙여넣고 <b>나눠 보기</b> → 체크된 것만 <b>모두 저장</b>.
+        접촉 기록·고객 카드·보유자산·할 일(연락 예약)이 한 번에 들어갑니다.</li>
+    </ol>
+    <p class="muted">녹취 파일은 휴대폰 안에서만 읽고 영업노트 서버에 올리지 않습니다. 계좌번호·주민번호는 저장하지 마세요.</p>
+    <h3>전단채 추천 (밴드)</h3>
+    <ul>
+      <li>연결해 둔 네이버 밴드에 전단채(전자단기사채·CP) 글이 올라오면, 평일 8시~19시에 한 시간마다 읽어 <b>발행사·등급·금리·만기·물량</b>을 뽑습니다.</li>
+      <li>상품마다 제안할 만한 대상 기업을 최대 15곳 추천합니다. 당사 계좌 보유, 전단채 가입 이력, 타사 자산 만기 임박, 영업 단계, 최근 접촉, 현금 규모로 점수를 매기고 40점 이상만 보여 줍니다. 물량보다 현금이 적은 곳과 발행사 자신은 뺍니다.</li>
+      <li>오늘 탭의 <b>전단채 추천</b> 카드 → 회사마다 <b>제안</b>(내일 10시 연락 예약이 같이 들어감) 또는 <b>제외</b>. 잘못 누르면 <b>되돌리기</b>.</li>
+      <li>사진으로만 올린 금리표는 읽지 못합니다. 글 형식을 못 읽은 글은 화면 아래 '읽지 못한 전단채 글'에 모아 둡니다.</li>
+      <li>추천은 참고용입니다. 상품 적합성과 투자자 성향 확인은 기존 절차대로 해 주세요.</li>
+    </ul>
+    <h3>알림</h3>
+    <ul>
+      <li>설정 → <b>이 기기 알림 켜기</b>. 아이폰은 홈 화면에 추가한 앱에서만 켤 수 있습니다.</li>
+      <li>아침 8시 30분 전후: 오늘 연락할 곳·만기 / 저녁 6시 전후: 내일 연락할 곳 / 월요일 아침: 계좌 여부 확인 / 전단채가 새로 읽히면 바로.</li>
+      <li>앱 주소가 바뀌거나 휴대폰을 바꾸면 알림을 다시 켜야 합니다.</li>
+    </ul>
+    <h3>공시 신호</h3>
+    <p>매일 아침 7시·저녁 7시 반에 DART 공시를 읽어 대상 기업 것만 모읍니다. 증자·자산 매각처럼 돈이 들어오는 공시는 단기 운용 제안 기회로 표시합니다.</p>
+    <h3>실수했을 때</h3>
+    <ul>
+      <li>지운 기록·예약·성사·기업은 설정 → <b>휴지통</b>에서 30일 안에 되살립니다.</li>
+      <li>화면이 이상하면 위쪽의 새로고침(↻) 버튼을 누르세요. 최신 버전으로 바뀝니다.</li>
+    </ul>
+  </div>`;
+}
+
 async function renderTrash() {
   const my = S.rid;
   setTitle('휴지통');
@@ -788,7 +921,7 @@ async function renderToday() {
     sb.from('activities').select('id,kind,outcome,summary,occurred_at,user_id,company_id,companies(name)').order('occurred_at', { ascending: false }).limit(8),
     sb.from('deals').select('kind').gte('closed_on', ymd(new Date(now.getFullYear(), now.getMonth(), 1))),
   ]).then((rs) => rs.map(must));
-  const [mats, sigs, visits] = await Promise.all([holdingsDue(), signalsRecent(7), upcomingVisits(8)]);
+  const [mats, sigs, visits, cpw] = await Promise.all([holdingsDue(), signalsRecent(7), upcomingVisits(8), cpWaiting()]);
   const zone = pickZone(now, visits.map((v) => ({ due_at: v.due_at, district: v.companies?.district })), zoneGet());
   const zd = zoneByKey(zone.k).d;
   const visDist = [...new Set(visits.map((v) => v.companies?.district).filter(Boolean))];
@@ -867,6 +1000,7 @@ async function renderToday() {
     (over.length ? sec('<span class="due-over">기한 지남</span>', over, '') : '') +
     sec('오늘 연락', today, '오늘 예약된 연락이 없습니다.') +
     sec('내일 연락', tmr, '내일 예약된 연락이 없습니다.') +
+    (cpw.items ? `<a class="card list-row" href="#/cp" style="display:block"><h3>전단채 추천<span class="cnt">밴드 · 최근 7일</span></h3><div class="d">상품 ${cpw.items}건 · 검토 대기 <b>${cpw.wait}곳</b>${cpw.mine ? ` (내 담당 ${cpw.mine}곳)` : ''} →</div></a>` : '') +
     sigCard + visitCard + callCard +
     (mats.length ? `<div class="card"><h3>다가오는 만기<span class="cnt">60일 안 · 타사 보유자산</span></h3>${mats.map((h) =>
       `<a class="list-row" href="#/c/${h.company_id}"><div class="t">${esc(h.companies?.name || '')} ${h.key ? '<span class="badge hk">핵심</span>' : ''} <b class="${dayDiff(h.maturity_on) <= 7 ? 'due-over' : dayDiff(h.maturity_on) <= 30 ? 'due-today' : ''}">${dday(h.maturity_on)}</b></div>
@@ -1000,7 +1134,7 @@ function openBulkAssign() {
 async function renderCompany(id) {
   const my = S.rid;
   const holdOK = await holdReady();
-  const [c, acts, deals, fus, hold, logs, fusDone, csig] = await Promise.all([
+  const [c, acts, deals, fus, hold, logs, fusDone, csig, ccp] = await Promise.all([
     sb.from('companies').select('*').eq('id', id).single(),
     sb.from('activities').select('*').eq('company_id', id).order('occurred_at', { ascending: false }),
     sb.from('deals').select('*').eq('company_id', id).order('closed_on', { ascending: false }),
@@ -1009,6 +1143,7 @@ async function renderCompany(id) {
     softRows(sb.from('change_log').select('*').eq('company_id', id).order('changed_at', { ascending: false }).limit(200)).then((data) => ({ data })),
     sb.from('followups').select('*').eq('company_id', id).eq('done', true).order('done_at', { ascending: false }).limit(50),
     softRows(sb.from('signals').select('*').eq('company_id', id).order('filed_on', { ascending: false }).limit(10)).then((data) => ({ data })),
+    softRows(sb.from('cp_matches').select('id,status,reasons,cp_items(issuer,rating,rate,maturity_on,tenor_days,amount,created_at)').eq('company_id', id).neq('status', 'excluded').gte('created_at', new Date(Date.now() - 30 * 864e5).toISOString()).order('created_at', { ascending: false }).limit(5)).then((data) => ({ data })),
   ]).then((rs) => rs.map(must));
   S.list._stale = true;
   setTitle(c.name, `<a href="#/list">목록</a>`);
@@ -1037,7 +1172,7 @@ async function renderCompany(id) {
       </div>
       <div style="margin-top:10px">${phones.map(([l, p]) => `<a class="phone" href="${telHref(firstPhone(p))}" data-call="${c.id}"><div><div class="lbl">${l}</div><b>${esc(p)}</b></div><span class="call">전화</span></a>`).join('') || '<div class="muted">등록된 전화번호가 없습니다.</div>'}<div style="text-align:right"><button type="button" class="linkbtn" id="editph">전화번호 수정</button></div></div>
       <div class="btns"><button class="btn" id="log">＋ 통화·활동 기록</button><button class="btn acc" id="next">다음 연락 예약</button><button class="btn ok" id="deal">성사 기록</button></div>
-      <div class="btns" style="margin-top:6px"><button class="btn sec" id="paste">미팅 정리 붙여넣기</button><button class="btn sec" id="export">자료 내보내기</button></div>
+      <div class="btns" style="margin-top:6px"><button class="btn sec" id="paste">미팅 녹취·정리 올리기</button><button class="btn sec" id="export">자료 내보내기</button></div>
       ${acts.length ? `<div class="muted" style="margin-top:8px">지금까지 ${actSummary(acts)}</div>` : ''}
     </div>
     ${fus.length ? `<div class="card next-box"><h3>다음 연락</h3>${fus.map((f) => `<div class="item"><div class="grow"><div class="t ${dueCls(f.due_at)}">${fmtDT(f.due_at)} (${rel(f.due_at)})</div><div class="d">${esc(f.note || '')} ${memberBadge(f.owner)}</div></div>
@@ -1046,6 +1181,7 @@ async function renderCompany(id) {
       ${c.keyman ? `<div class="b" style="white-space:pre-wrap">${esc(c.keyman)}</div>` : '<div class="muted">만난 담당자 이름·직함·직통번호를 적어 두면 다음 통화 때 바로 찾을 수 있습니다.</div>'}</div>
     ${customerCards(c, hold, holdOK)}
     ${csig.length ? `<div class="card"><h3>공시 신호<span class="cnt">DART 새 공시 · 최근 ${csig.length}건</span></h3>${csig.map((g) => sigRow(g, false)).join('')}</div>` : ''}
+    ${ccp.length ? `<div class="card"><h3>전단채 추천<span class="cnt">밴드 · 최근 30일</span><a class="right" href="#/cp" style="font-size:13px">검토 화면</a></h3>${ccp.map((m) => `<div class="list-row"><div class="t">${esc(cpText(m.cp_items || {}))} ${m.status === 'proposed' ? '<span class="badge hk">제안함</span>' : ''}</div><div class="d">${esc(m.reasons || '')}</div></div>`).join('')}</div>` : ''}
     ${insightCard(c)}
     <div class="card"><h3>기록<span class="cnt">${acts.length ? `${acts.length}건 · 여러 번 추가 가능` : ''}</span></h3>${tl.length ? `<div class="tl">${tl.map((x) => x.html).join('')}</div>` : '<div class="muted">아직 기록이 없습니다. 통화·방문·미팅을 할 때마다 [＋ 통화·활동 기록]으로 계속 쌓으면 됩니다.</div>'}</div>
     <div class="card"><h3>메모</h3><textarea id="memo" placeholder="키맨, 관심사, 주의사항 등 (자동 저장)">${esc(c.memo || '')}</textarea></div>
@@ -1511,6 +1647,7 @@ async function renderSettings() {
       <div class="muted">타겟리스트 엑셀(.xlsx)을 고르면 기업이 등록됩니다. 여러 파일을 한 번에 골라도 되고, 같은 사업자번호는 하나로 합쳐집니다. 다시 가져와도 단계·담당·기록은 그대로 유지됩니다.</div>
       <input type="file" id="xf" accept=".xlsx,.xls,.csv" multiple style="margin-top:10px"><div class="progress" hidden id="pg"><div></div></div><div id="pgt" class="muted" style="margin-top:6px"></div></div>
     <div class="card"><h3>영업일지·일괄 다운로드</h3><div class="muted">기간별로 내가 입력한 활동·성사·일정을 정리해 일지로 만들고,<br>메일로 보내거나 엑셀 한 파일로 받습니다.</div><div class="btns"><a class="btn" href="#/journal">영업일지 열기</a></div></div>
+    <div class="card"><h3>사용설명서</h3><div class="muted">처음 쓰는 분을 위한 화면별 사용법과 자주 묻는 것.</div><div class="btns"><a class="btn" href="#/manual">사용설명서 열기</a><a class="btn sec" href="#/cp">전단채 추천</a></div></div>
     <div class="card"><h3>휴지통</h3><div class="muted">실수로 지운 기록·예약·성사·기업을 30일 안에 되살립니다.</div><div class="btns"><a class="btn sec" href="#/trash">휴지통 열기</a></div></div>
     <div class="card"><h3>내보내기 (백업)</h3><div class="btns"><button class="btn sec" data-exp="companies">기업</button><button class="btn sec" data-exp="activities">활동 기록</button><button class="btn sec" data-exp="deals">성사 기록</button></div>
       <div class="muted" style="margin-top:6px">엑셀에서 열리는 CSV 파일로 저장됩니다.</div></div>

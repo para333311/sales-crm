@@ -1,0 +1,49 @@
+name: 밴드 전단채
+on:
+  schedule:
+    - cron: '7 23 * * 0-4'    # 평일 08:07 (한국시간)
+    - cron: '7 0-10 * * 1-5'  # 평일 09:07 ~ 19:07, 한 시간마다
+  # .github/band.run 파일을 고쳐 푸시하면 바로 한 번 돌립니다.
+  push:
+    branches: [main]
+    paths: ['.github/band.run']
+  workflow_dispatch:
+    inputs:
+      days:
+        description: '며칠 전 글까지 볼지'
+        default: '14'
+      reparse:
+        description: '이미 읽은 글도 다시 읽기 (읽는 규칙을 고친 뒤)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: band-cp
+  cancel-in-progress: false
+jobs:
+  band:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: 밴드 전단채 읽고 대상 기업 추천
+        run: node scripts/band_cp.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          BAND_TOKEN: ${{ secrets.BAND_TOKEN }}
+          BAND_NAMES: ${{ vars.BAND_NAMES }}
+          DAYS: ${{ inputs.days || '14' }}
+          REPARSE: ${{ inputs.reparse && '1' || '' }}
+      # 공개 저장소는 60일간 변경이 없으면 예약 실행이 멈추므로 매번 다시 켜 둡니다.
+      - name: keep schedule alive
+        if: always()
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/band.yml/enable" || true
+        env:
+          GH_TOKEN: ${{ github.token }}
