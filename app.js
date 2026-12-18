@@ -1,6 +1,16 @@
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { renderJournal } from './journal.js';
 import { AI_PROMPT } from './prompt.js';
+import { parseCP, cleanBand, CP_RE } from './scripts/cp_parse.mjs';
+import { makeScorer, rankFor, itemRow, CO_COLS } from './scripts/cp_match.mjs';
+
+// 밴드 앱 '공유 → 영업노트'로 들어온 글 (안드로이드 설치형 앱). 주소에서 지우고 전단채 화면에서 엽니다.
+let sharedText = (() => {
+  const q = new URLSearchParams(location.search);
+  const t = [q.get('title'), q.get('text'), q.get('url')].filter(Boolean).join('\n').trim();
+  if (q.has('text') || q.has('title')) history.replaceState(null, '', location.pathname + '#/cp');
+  return t;
+})();
 import { buildReport, reportFileName } from './export.js';
 import { ZONES, zoneOf, zoneByKey, pickZone, cashEvents, pickCalls, VISIT_RE } from './daily.js';
 
@@ -711,6 +721,65 @@ async function cpWaiting() {
   const ms = await softRows(sb.from('cp_matches').select('id,companies(assignee)').eq('status', 'new').in('item_id', items.map((i) => i.id)));
   return { items: items.length, wait: ms.length, mine: ms.filter((m) => m.companies?.assignee === S.me.user_id).length };
 }
+async function allRows(q0, page = 1000) {
+  const out = [];
+  for (let i = 0; ; i += page) { const d = must(await q0().range(i, i + page - 1)); out.push(...d); if (d.length < page) break; }
+  return out;
+}
+const hashText = (t) => { let h = 5381; for (const ch of t) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0; return h.toString(36); };
+const cpLine = (it) => [it.issuer || '상품명 미상', it.rating, it.rate != null ? `${it.rate}%` : '', it.amount ? eok(it.amount) : '',
+  it.issue_on ? `${it.issue_on.slice(5).replace('-', '/')}~` : '', it.maturity_on ? `만기 ${fmtD(it.maturity_on)}` : '', it.direction].filter(Boolean).join(' · ');
+
+function openCpPaste(text = '') {
+  openSheet(`<h2>밴드 글 붙여넣기</h2>
+    <div class="sub">밴드 앱에서 전단채 글을 길게 눌러 <b>복사</b> → 아래 칸에 붙여넣기. 안드로이드에 설치한 앱이면 밴드 글의 <b>공유 → 영업노트</b>로 바로 들어옵니다.</div>
+    <textarea id="bt" rows="9" style="width:100%" placeholder="[발행예정 ABSTB]&#10;＊상품명(A2+)&#10;- 12/23 ~ 27/3/23&#10;- 35억 4.30% 팔자">${esc(text)}</textarea>
+    <div id="bp" class="muted" style="margin:8px 0"></div>
+    <div class="btns"><button class="btn" id="bs" disabled>저장하고 추천 받기</button><button class="btn sec" id="bx">닫기</button></div>`, (p) => {
+    const ta = $('#bt', p), pv = $('#bp', p), go = $('#bs', p);
+    const show = () => {
+      const its = parseCP(ta.value, new Date());
+      go.disabled = !its.length;
+      pv.innerHTML = !ta.value.trim() ? '' : its.length
+        ? `읽은 상품 ${its.length}건<br>${its.map((it) => '· ' + esc(cpLine(it))).join('<br>')}`
+        : '상품 줄(금리 %)을 찾지 못했습니다. 글 전체를 붙여넣었는지 확인해 주세요.';
+    };
+    ta.oninput = show; show();
+    $('#bx', p).onclick = closeSheet;
+    go.onclick = async () => {
+      go.disabled = true; go.textContent = '추천 계산 중…';
+      try { const r = await saveCpPaste(ta.value); closeSheet(); toast(r, 3500); rerender(); }
+      catch (e) { go.disabled = false; go.textContent = '저장하고 추천 받기'; toast(e.message, 5000); }
+    };
+  });
+}
+
+async function saveCpPaste(raw) {
+  const text = cleanBand(raw).trim();
+  const items = parseCP(text, new Date());
+  if (!items.length) throw new Error('상품을 읽지 못했습니다');
+  const post_key = 'paste-' + hashText(text.replace(/\s+/g, ''));
+  const dup = await sb.from('band_posts').select('post_key').eq('post_key', post_key).maybeSingle();
+  if (dup.data) return '이미 올린 글입니다. 아래 목록에서 확인하세요';
+  const sig60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
+  const [cos, hold, deals, sigs] = await Promise.all([
+    allRows(() => sb.from('companies').select(CO_COLS).not('cash', 'is', null).neq('stage', '거절').order('id')),
+    allRows(() => sb.from('holdings').select('company_id,product,currency,amount,rate,maturity_on').order('id')).catch(() => []),
+    allRows(() => sb.from('deals').select('company_id,kind,product,maturity_on').order('id')),
+    allRows(() => sb.from('signals').select('company_id,label,filed_on').eq('cat', 'inflow').gte('filed_on', sig60).not('company_id', 'is', null).order('id')).catch(() => []),
+  ]);
+  const score = makeScorer({ hold, deals, sigs });
+  const ins = await sb.from('band_posts').insert({ post_key, band_key: 'paste', band_name: '붙여넣기', author: S.me.name || null, content: text, photos: [], posted_at: new Date().toISOString(), status: 'parsed' });
+  if (ins.error) throw new Error(/permission|policy|denied/i.test(ins.error.message) ? '저장 권한이 아직 없습니다. Supabase에서 band_paste.sql을 한 번 실행해 주세요' : ins.error.message);
+  let nMatch = 0;
+  for (const [idx, it] of items.entries()) {
+    const row = must(await sb.from('cp_items').insert({ post_key, idx, ...itemRow(it) }).select('id'))[0];
+    const ranked = rankFor(cos, score, it);
+    if (ranked.length) { must(await sb.from('cp_matches').insert(ranked.map((m) => ({ item_id: row.id, ...m })))); nMatch += ranked.length; }
+  }
+  return `상품 ${items.length}건 저장, 추천 ${nMatch}곳`;
+}
+
 async function renderCP() {
   const my = S.rid;
   setTitle('전단채 추천', '<a href="#/today">오늘</a>');
@@ -752,10 +821,12 @@ async function renderCP() {
   }).join('');
   view().innerHTML = `<div class="card"><h3>밴드 전단채 → 제안할 기업<span class="cnt">최근 14일 · 검토 대기 ${wait}곳</span></h3>
       <div class="muted">점수: 당사 계좌 40 · 보유 자산 만기가 발행일 ±2주 30 · 최근 60일 자금 유입 공시 25 · 당사 상품 만기 도래 20 · 보유 금리가 상품보다 낮음 10 · 전단채 이력 10~15 · 단계 10 · 현금 규모 5~15. 현금이 물량보다 적으면 빼고, 우리가 사는(사자) 물건은 추천하지 않습니다.<br>[문구]는 고객에게 보낼 조건 안내를 복사합니다(밴드 원문은 넣지 않음). [제안]을 누르면 내일 10시 연락 예약이 같이 들어갑니다.</div>
-      <div class="btns"><button class="btn sm sec" id="cpall">${S.cpAll ? '제외한 곳 숨기기' : '제외한 곳도 보기'}</button></div></div>
-    <div class="card">${items.length ? list : '<div class="muted">최근 14일 동안 읽어 온 전단채가 없습니다. 밴드 연결 후 평일 8시~19시에 한 시간마다 확인합니다.</div>'}</div>
+      <div class="btns"><button class="btn sm" id="cppaste">밴드 글 붙여넣기</button><button class="btn sm sec" id="cpall">${S.cpAll ? '제외한 곳 숨기기' : '제외한 곳도 보기'}</button></div></div>
+    <div class="card">${items.length ? list : '<div class="muted">최근 14일 동안 읽어 온 전단채가 없습니다. 위 <b>밴드 글 붙여넣기</b>로 올리거나, 밴드 연결 후에는 평일 8시~19시에 한 시간마다 자동으로 읽습니다.</div>'}</div>
     ${unread.length ? `<div class="card"><h3>읽지 못한 전단채 글<span class="cnt">${unread.length}건 · 형식이 달라 상품을 못 읽음</span></h3>${unread.map((u) => `<details class="list-row"><summary>${esc(u.band_name || '')} · ${esc(u.author || '')} · ${fmtDT(u.posted_at)}</summary><div class="d" style="white-space:pre-wrap">${esc(cut(u.content || '', 1500))}</div></details>`).join('')}</div>` : ''}`;
   $('#cpall').onclick = () => { S.cpAll = !S.cpAll; rerender(); };
+  $('#cppaste').onclick = () => openCpPaste();
+  if (sharedText) { const t = sharedText; sharedText = ''; openCpPaste(t); }
   const findM = (id) => ms.find((m) => m.id === +id);
   const itemOf = (m) => items.find((i) => i.id === m.item_id) || {};
   const setSt = async (id, status) => must(await sb.from('cp_matches').update({ status, reviewed_by: status === 'new' ? null : S.me.user_id, reviewed_at: status === 'new' ? null : new Date().toISOString() }).eq('id', id));
@@ -815,6 +886,10 @@ async function renderManual() {
     <p class="muted">녹취 파일은 휴대폰 안에서만 읽고 영업노트 서버에 올리지 않습니다. 계좌번호·주민번호는 저장하지 마세요.</p>
     <h3>전단채 추천 (밴드)</h3>
     <ul>
+      <li><b>지금 쓰는 방법 — 글 붙여넣기</b>: 밴드 앱에서 전단채 글을 길게 눌러 복사 → 오늘 탭 <b>전단채 추천</b>(또는 설정 → 전단채 추천) → <b>밴드 글 붙여넣기</b> → <b>저장하고 추천 받기</b>. 읽은 상품이 미리 보이고, 저장하면 바로 추천 기업이 나옵니다.</li>
+      <li>안드로이드 휴대폰에 영업노트를 설치했다면 밴드 글의 <b>공유 → 영업노트</b>로 복사 없이 바로 들어옵니다. (아이폰은 공유 목록에 나오지 않아 복사·붙여넣기로 씁니다.)</li>
+      <li>같은 글을 두 번 올리면 '이미 올린 글'로 알려 주고 다시 저장하지 않습니다.</li>
+      <li>밴드 토큰이 발급되면 아래처럼 자동으로도 읽습니다. 두 방법을 함께 써도 됩니다.</li>
       <li>연결해 둔 네이버 밴드에 전단채(전자단기사채·CP) 글이 올라오면, 평일 8시~19시에 한 시간마다 읽어 <b>상품명·종류(ABSTB 등)·등급·발행일~만기·물량·금리·팔자/사자·기초자산·신용보강</b>을 뽑습니다. '＊상품명(A2+)' 아래 '- 12/23 ~ 27/3/23', '- 35억 4.30% 팔자'처럼 여러 줄로 쓴 글도 읽습니다.</li>
       <li>상품마다 살 만한 기업을 최대 15곳 추천합니다. 먼저 보는 순서: ① 보유 자산 만기가 발행일 앞뒤 2주 안(재투자) ② 최근 60일 자금 유입 공시(유상증자·자산매각 등) ③ 당사 상품 만기 도래 ④ 보유 금리가 상품 금리보다 낮음 ⑤ 물량 대비 현금 여유. 당사 계좌·단계·전단채 이력도 더해 40점 이상만 보여 주고, 이유를 문장으로 붙입니다.</li>
       <li>물량보다 현금이 적은 곳, 발행사 자신, 우리가 사는 물건(사자)은 추천하지 않습니다.</li>
