@@ -82,7 +82,7 @@ SK증권 영업점에서 **본인과 영업 파트너 두 사람만** 쓰는 영
 
 - `config.js`의 키는 **공개 키**다. 저장소에 있어도 된다.
 - 저장소 Secrets: `SUPABASE_SERVICE_KEY`(알림 발송용 비밀 키), `DART_API_KEY`(선택), `BAND_TOKEN`(밴드 본인 토큰).
-  Variable `BAND_NAMES`(선택, 읽을 밴드 이름).
+  Variable `BAND_NAMES`(선택, 기본 '리테일상품 커뮤니티').
   **이 값들을 코드·문서·대화에 적지 않는다.**
 - `DART_API_KEY`가 없으면 공개 화면으로 한 번에 300곳만 천천히 읽는다.
 

@@ -1,13 +1,16 @@
 // 네이버 밴드 새 글에서 전단채를 읽어, 제안할 만한 대상 기업을 추천합니다. (GitHub Actions: band.yml)
 // 비밀값 BAND_TOKEN = 밴드 개발자 사이트에서 받은 본인 Access Token
-// 선택 BAND_NAMES = 읽을 밴드 이름(쉼표 구분). 비우면 가입한 밴드 전부에서 전단채 글만 고릅니다.
+// BAND_NAMES = 읽을 밴드 이름(쉼표 구분, 띄어쓰기 무시). 기본 '리테일상품 커뮤니티'
 // 공개 저장소라 실행 기록이 공개됩니다. 글 내용·회사 이름은 찍지 않고 건수만 찍습니다.
-import { sb, must, sleep, push } from './job_lib.mjs';
+import { sb, must, sleep, push, setConf } from './job_lib.mjs';
 import { parseCP, cleanBand, CP_RE } from './cp_parse.mjs';
 
 const TOKEN = process.env.BAND_TOKEN;
-if (!TOKEN) { console.log('BAND_TOKEN 비밀값이 없어 건너뜁니다. (사용설명서의 밴드 연결 참고)'); process.exit(0); }
-const NAMES = (process.env.BAND_NAMES || '').split(',').map((s) => s.trim()).filter(Boolean);
+// 실행 결과를 app_config.band_status에 남김 (Actions 기록을 못 볼 때 확인용, 글 내용은 넣지 않음)
+const status = (msg) => setConf('band_status', `${new Date().toISOString()} ${msg}`).catch(() => {});
+process.on('uncaughtException', async (e) => { console.log('오류', e.message); await status('오류: ' + e.message.slice(0, 200)); process.exit(1); });
+if (!TOKEN) { console.log('BAND_TOKEN 비밀값이 없어 건너뜁니다. (사용설명서의 밴드 연결 참고)'); await status('토큰 없음'); process.exit(0); }
+const NAMES = (process.env.BAND_NAMES || '리테일상품 커뮤니티').split(',').map((s) => s.trim()).filter(Boolean);
 const DAYS = +(process.env.DAYS || 14);
 const REPARSE = process.env.REPARSE === '1';
 const TOP = 15, MIN_SCORE = 40;
@@ -30,8 +33,9 @@ async function band(path, params) {
 
 // 1) 밴드 목록
 const bands = (await band('/v2.1/bands')).bands || [];
-const targets = NAMES.length ? bands.filter((b) => NAMES.some((n) => b.name.includes(n))) : bands;
+const targets = NAMES.length ? bands.filter((b) => NAMES.some((n) => b.name.replace(/\s/g, '').includes(n.replace(/\s/g, '')))) : bands;
 console.log(`밴드 ${bands.length}개 중 ${targets.length}개 확인`);
+if (!targets.length) { await status(`밴드 ${bands.length}개 중 이름이 맞는 밴드 없음`); process.exit(0); }
 
 // 2) 새 글 → 전단채 글만 저장
 const since = Date.now() - DAYS * 864e5;
@@ -58,7 +62,7 @@ for (const b of targets) {
   }
 }
 console.log(`전단채 글 ${fresh.length}건 (새 글 또는 다시 읽기)`);
-if (!fresh.length) process.exit(0);
+if (!fresh.length) { await status(`밴드 ${targets.length}개 확인, 새 전단채 글 0건`); process.exit(0); }
 
 // 3) 매칭에 쓸 기업·보유자산·성사 기록
 async function all(table, cols, f = (q) => q) {
@@ -117,6 +121,7 @@ for (const { post, items } of fresh) {
   }
 }
 console.log(`상품 ${nItems}건, 추천 ${nMatch}건 저장`);
+await status(`밴드 ${targets.length}개 확인, 전단채 글 ${fresh.length}건, 상품 ${nItems}건, 추천 ${nMatch}건`);
 if (nItems && process.env.NO_PUSH !== '1') {
   const n = await push([], { title: `전단채 ${nItems}건 · 추천 ${nMatch}곳`, body: summary.slice(0, 5).join('\n') + (summary.length > 5 ? `\n외 ${summary.length - 5}건` : ''), url: './#/cp', tag: 'cp' });
   console.log('푸시', n, '대');

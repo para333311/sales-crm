@@ -125,6 +125,6 @@
 - 준비할 것:
   - Supabase에서 `supabase/band.sql`을 한 번 실행합니다.
   - 저장소 Secret `BAND_TOKEN`을 등록합니다. 값은 밴드 개발자 사이트 My Apps → Connect BAND account에서 받은 본인 토큰입니다.
-  - 읽을 밴드를 좁히려면 저장소 Variable `BAND_NAMES`에 밴드 이름을 쉼표로 넣습니다.
+  - 읽는 밴드는 '리테일상품 커뮤니티'입니다. 바꾸려면 저장소 Variable `BAND_NAMES`에 밴드 이름을 쉼표로 넣습니다.
 - 사진으로만 올린 금리표는 읽지 못합니다. 못 읽은 전단채 글은 화면 아래에 따로 보입니다.
 - 읽는 규칙을 고친 뒤에는 `.github/band.run`을 고쳐 푸시하거나, 수동 실행에서 reparse를 켭니다.

@@ -38,7 +38,7 @@ jobs:
         env:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           BAND_TOKEN: ${{ secrets.BAND_TOKEN }}
-          BAND_NAMES: ${{ vars.BAND_NAMES }}
+          BAND_NAMES: ${{ vars.BAND_NAMES || '리테일상품 커뮤니티' }}
           DAYS: ${{ inputs.days || '14' }}
           REPARSE: ${{ inputs.reparse && '1' || '' }}
       # 공개 저장소는 60일간 변경이 없으면 예약 실행이 멈추므로 매번 다시 켜 둡니다.
