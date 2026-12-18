@@ -76,7 +76,9 @@ const hold = await all('holdings', 'company_id,product,currency,amount,rate,matu
 const deals = await all('deals', 'company_id,kind,product,maturity_on');
 const sig60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
 const sigs = await all('signals', 'company_id,label,filed_on', (q) => q.eq('cat', 'inflow').gte('filed_on', sig60).not('company_id', 'is', null)).catch(() => []);
-const score = makeScorer({ hold, deals, sigs });
+const d180 = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10);
+const risk = (await all('signals', 'company_id', (q) => q.eq('cat', 'risk').gte('filed_on', d180).not('company_id', 'is', null)).catch(() => [])).map((x) => x.company_id);
+const score = makeScorer({ hold, deals, sigs, risk });
 
 // 4) 저장
 let nItems = 0, nMatch = 0;

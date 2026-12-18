@@ -200,3 +200,29 @@ main{padding:12px 12px calc(84px + var(--safe-b));max-width:760px;margin:0 auto}
 .manual h3{margin-top:18px}
 .manual p,.manual li{line-height:1.6}
 .manual ol,.manual ul{padding-left:20px;margin:6px 0}
+
+/* 오늘 탭 (12/18 개편) */
+.strip{display:grid;grid-template-columns:repeat(4,1fr);background:var(--card);border-radius:14px;margin:0 0 12px;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.strip>*{display:block;text-align:center;padding:12px 2px;color:inherit;cursor:pointer}
+.strip b{display:block;font-size:21px;line-height:1.25}.strip b small{font-size:12px;color:var(--sub);font-weight:500;margin-left:1px}
+.strip span{font-size:11.5px;color:var(--sub)}.strip .hot b{color:var(--warn)}
+.card .hd{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+.card .hd h3{margin:0;font-size:16px}.card .hd a{font-size:13px}
+.hchips{display:flex;gap:6px;overflow-x:auto;margin:0 0 8px;scrollbar-width:none;padding-bottom:2px}
+.hchips::-webkit-scrollbar{display:none}
+.hchips .chip{flex:none}
+.dchips .chip{font-size:12px;padding:4px 10px}
+.rrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.rows>.rrow:first-child,.rows>.list-row:first-child{border-top:0}
+.rrow .t{display:block;font-weight:600;color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .d{font-size:12.5px;color:var(--sub);margin-top:2px}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:#e9effb;color:#2f5aa8;margin-right:5px;font-weight:600;vertical-align:1px}
+.tag.g{background:#e8f4ec;color:#1e7a46}.tag.o{background:#fff0e6;color:#b44d0e}
+.more{display:block;width:100%;text-align:center;font-size:13px;color:var(--pri2);padding:10px 0 2px;border:0;border-top:1px solid var(--line);background:none;margin-top:2px}
+.cpbox{background:#f6f8fc;border-radius:10px;padding:10px 12px;margin-bottom:4px;font-size:13.5px}
+.cpbox b{font-size:14.5px}.cpbox .d{color:var(--sub);font-size:12.5px;margin-top:2px}
+.fcard{padding-top:2px;padding-bottom:2px}
+details.fold{border-top:1px solid var(--line)}details.fold:first-child{border-top:0}
+details.fold>summary{display:flex;justify-content:space-between;align-items:center;padding:13px 2px;font-size:15px;font-weight:600;list-style:none;cursor:pointer}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary span{color:var(--sub);font-size:13px;font-weight:400}

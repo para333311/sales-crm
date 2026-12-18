@@ -97,13 +97,13 @@ export function scoreCall(c, sig, now) {
   let s = 0; const why = [];
   s += { A: 30, B: 18, C: 8 }[c.grade] || 5;
   const cash = +c.cash || 0, assets = +c.assets || 0;
-  s += Math.min(30, Math.sqrt(Math.max(cash, 0)) * 3);
-  if (cash) why.push(`현금 ${fmtEok(cash)}`);
+  // 12/18: 현금이 클수록 좋은 게 아니라 대상 규모(50~500억) 안이면 같은 점수
+  if (cash) { s += 10; why.push(`현금 ${fmtEok(cash)}`); }
   if (cash && assets && cash / assets >= 0.5) { s += 10; why.push(`자산의 ${Math.round(cash / assets * 100)}%가 현금`); }
   if ((+c.retained || 0) >= 50) s += 5;
   if (c.direct_phone) { s += 15; why.push('직통번호'); }
   if (c.stage === '접촉중') { s += 10; why.push('접촉중'); }
-  if (/계좌보유/.test(c.account_status || '')) why.push('당사 계좌 보유');
+  if (c.account_status === '대조필요') why.push('계좌 확인'); // 계좌보유(다른 관리자 고객)는 추천 전에 이미 빠짐
   if (sig) { s += 20 + Math.min(10, sig.score || 0); why.unshift(`공시: ${sig.label || sig.title}`); }
   const due = corpTaxDue(c.fiscal, now);
   if (due && !/-12-31$/.test(c.fiscal || '')) {
