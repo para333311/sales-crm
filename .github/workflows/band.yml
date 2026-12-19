@@ -34,12 +34,24 @@ jobs:
           cache: npm
       - run: npm ci --omit=dev --no-audit --no-fund
       - name: 밴드 전단채 읽고 대상 기업 추천
+        continue-on-error: true
         run: node scripts/band_cp.mjs
         env:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           BAND_TOKEN: ${{ secrets.BAND_TOKEN }}
           BAND_NAMES: ${{ vars.BAND_NAMES || '리테일상품 커뮤니티' }}
           DAYS: ${{ inputs.days || '14' }}
+          REPARSE: ${{ inputs.reparse && '1' || '' }}
+      # 밴드 '새 글 이메일 알림'을 네이버 메일에서 읽기 (밴드 토큰 없이 쓰는 길)
+      - name: 네이버 메일의 밴드 알림 읽고 대상 기업 추천
+        if: always()
+        run: node scripts/band_mail.mjs
+        env:
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          NAVER_IMAP_USER: ${{ secrets.NAVER_IMAP_USER }}
+          NAVER_IMAP_PASS: ${{ secrets.NAVER_IMAP_PASS }}
+          BAND_NAMES: ${{ vars.BAND_NAMES || '리테일상품 커뮤니티' }}
+          DAYS: ${{ inputs.days || '7' }}
           REPARSE: ${{ inputs.reparse && '1' || '' }}
       # 공개 저장소는 60일간 변경이 없으면 예약 실행이 멈추므로 매번 다시 켜 둡니다.
       - name: keep schedule alive

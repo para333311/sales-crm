@@ -2,9 +2,9 @@
 // 비밀값 BAND_TOKEN = 밴드 개발자 사이트에서 받은 본인 Access Token
 // BAND_NAMES = 읽을 밴드 이름(쉼표 구분, 띄어쓰기 무시). 기본 '리테일상품 커뮤니티'
 // 공개 저장소라 실행 기록이 공개됩니다. 글 내용·회사 이름은 찍지 않고 건수만 찍습니다.
-import { sb, must, sleep, push, setConf } from './job_lib.mjs';
+import { sb, must, sleep, setConf } from './job_lib.mjs';
 import { parseCP, cleanBand, CP_RE } from './cp_parse.mjs';
-import { makeScorer, rankFor, itemRow, CO_COLS } from './cp_match.mjs';
+import { saveFresh } from './cp_save.mjs';
 
 const TOKEN = process.env.BAND_TOKEN;
 // 실행 결과를 app_config.band_status에 남김 (Actions 기록을 못 볼 때 확인용, 글 내용은 넣지 않음)
@@ -39,7 +39,8 @@ if (!targets.length) { await status(`밴드 ${bands.length}개 중 이름이 맞
 
 // 2) 새 글 → 전단채 글만 저장
 const since = Date.now() - DAYS * 864e5;
-const firstRun = !(must(await sb.from('band_posts').select('post_key').limit(1)).length); // 첫 실행은 저장만, 알림 없음
+// 첫 실행은 저장만, 알림 없음 (붙여넣기·메일로 저장한 글은 세지 않음)
+const firstRun = !(must(await sb.from('band_posts').select('post_key').not('band_key', 'in', '(paste,mail)').limit(1)).length);
 const known = new Set(must(await sb.from('band_posts').select('post_key').gte('posted_at', new Date(since).toISOString())).map((r) => r.post_key));
 const fresh = [];
 for (const b of targets) {
@@ -65,43 +66,6 @@ for (const b of targets) {
 console.log(`전단채 글 ${fresh.length}건 (새 글 또는 다시 읽기)`);
 if (!fresh.length) { await status(`밴드 ${targets.length}개 확인, 새 전단채 글 0건`); process.exit(0); }
 
-// 3) 매칭에 쓸 기업·보유자산·성사 기록
-async function all(table, cols, f = (q) => q) {
-  const out = [];
-  for (let i = 0; ; i += 1000) { const d = must(await f(sb.from(table).select(cols)).range(i, i + 999)); out.push(...d); if (d.length < 1000) break; }
-  return out;
-}
-const cos = await all('companies', CO_COLS, (q) => q.not('cash', 'is', null).neq('stage', '거절'));
-const hold = await all('holdings', 'company_id,product,currency,amount,rate,maturity_on').catch(() => []);
-const deals = await all('deals', 'company_id,kind,product,maturity_on');
-const sig60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10);
-const sigs = await all('signals', 'company_id,label,filed_on', (q) => q.eq('cat', 'inflow').gte('filed_on', sig60).not('company_id', 'is', null)).catch(() => []);
-const d180 = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10);
-const risk = (await all('signals', 'company_id', (q) => q.eq('cat', 'risk').gte('filed_on', d180).not('company_id', 'is', null)).catch(() => [])).map((x) => x.company_id);
-const score = makeScorer({ hold, deals, sigs, risk });
-
-// 4) 저장
-let nItems = 0, nMatch = 0;
-const summary = [];
-for (const { post, items } of fresh) {
-  must(await sb.from('band_posts').upsert(post, { onConflict: 'post_key' }));
-  if (REPARSE) must(await sb.from('cp_items').delete().eq('post_key', post.post_key));
-  for (const [idx, it] of items.entries()) {
-    const row = must(await sb.from('cp_items').upsert({ post_key: post.post_key, idx, ...itemRow(it) }, { onConflict: 'post_key,idx' }).select('id'))[0];
-    nItems++;
-    const ranked = rankFor(cos, score, it);
-    if (it.direction === '사자') continue; // 우리가 사는 물건은 고객 제안 대상이 아님
-    if (ranked.length) {
-      must(await sb.from('cp_matches').upsert(ranked.map((m) => ({ item_id: row.id, ...m })), { onConflict: 'item_id,company_id', ignoreDuplicates: true }));
-      nMatch += ranked.length;
-    }
-    summary.push(`${it.issuer || '발행사 미상'} ${it.rate}%${it.tenor_days ? ' ' + it.tenor_days + '일' : ''}`);
-  }
-}
-console.log(`상품 ${nItems}건, 추천 ${nMatch}건 저장`);
+// 3) 저장 + 추천 (cp_save.mjs)
+const { nItems, nMatch } = await saveFresh(fresh, { reparse: REPARSE, firstRun });
 await status(`밴드 ${targets.length}개 확인, 전단채 글 ${fresh.length}건, 상품 ${nItems}건, 추천 ${nMatch}건`);
-if (firstRun) console.log('첫 실행이라 알림은 보내지 않습니다');
-if (nItems && !firstRun && process.env.NO_PUSH !== '1') {
-  const n = await push([], { title: `전단채 ${nItems}건 · 추천 ${nMatch}곳`, body: summary.slice(0, 5).join('\n') + (summary.length > 5 ? `\n외 ${summary.length - 5}건` : ''), url: './#/cp', tag: 'cp' });
-  console.log('푸시', n, '대');
-}
