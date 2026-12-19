@@ -67,6 +67,8 @@ try {
     diag.mails.push({ date: p.date?.toISOString?.() || null, fromDomain: (p.from?.value?.[0]?.address || '').split('@')[1] || '', subject: (p.subject || '').slice(0, 80),
       textLen: text.length, html: !!p.html, nameOk, cpLike, items: items.length, known: known.has(key) });
     if (!diag.sample && nameOk) diag.sample = text.slice(0, 1500);
+    // 밴드 이름이 없는 밴드 메일(인증·안내 등)도 형식 확인용으로 앞부분만 남김. 링크 주소는 지움
+    if (!nameOk && !diag.other) diag.other = text.replace(/https?:\/\/\S+/g, '[링크]').slice(0, 800);
     if (nameOk) diag.nameMatch++;
     if (!nameOk || !cpLike) continue;
     diag.cp++;
